@@ -3,14 +3,22 @@
 import copy
 import json
 import math
+import re
+import shutil
+import sys
 from pathlib import Path
+from urllib.parse import unquote
+
+import numpy as np
+from bilby_pipe.utils import logger, resolve_filename_with_transfer_fallback
+
+from dingo.gw.result import RANDOM_STATE, Result
 
 STATE_KEY = "sampling_retry"
 PRE_SKIP = 77
 
 
 def resolve_result_path(filename):
-    from bilby_pipe.utils import resolve_filename_with_transfer_fallback
     return resolve_filename_with_transfer_fallback(str(filename)) or str(filename)
 
 
@@ -29,14 +37,16 @@ def write_atomic(filename, text):
 
 
 def retry_decision(
-    num_samples, rss, retries, min_rss, max_retries, max_n_samples=None, n_parallel=1,
+    num_samples, rss, retries, min_rss, max_retries, max_n_samples=2_000_000, n_parallel=1,
     shortfall_safety_margin=2.0,
 ):
     """Estimate additional proposals from the cumulative realized RSS efficiency.
 
     Requests have a minimum of 10000 proposals and at least one per worker.
-    max_n_samples caps the request after applying these minimums.
+    max_n_samples caps the request to avoid excessive demands.
     """
+    if type(max_n_samples) is not int or max_n_samples <= 0:
+        raise ValueError("max-n-samples must be a positive integer")
     if rss >= min_rss:
         return 0, "target reached"
     if retries >= max_retries:
@@ -45,7 +55,7 @@ def retry_decision(
         return 0, "zero RSS efficiency; cannot estimate a finite sampling request"
     target = shortfall_safety_margin * (min_rss - rss)
     requested = max(10_000, n_parallel, math.ceil(target * num_samples / rss))
-    if max_n_samples is not None and requested > max_n_samples:
+    if requested > max_n_samples:
         return 0, (
             f"estimated request of {requested} proposals exceeds "
             f"max-n-samples={max_n_samples}"
@@ -59,8 +69,6 @@ def merge_sampling_rounds(previous, current):
     Proposal provenance can change (seed, GNPE recovery, chirp-mass scan), while
     the model, event and target metadata must still pass Result.merge's checks.
     """
-    from dingo.gw.result import Result
-
     previous_state = previous.importance_sampling_metadata.pop(STATE_KEY)
     retries = int(previous_state["retries"]) + 1
     rounds = previous.metadata.pop("sampling_rounds")
@@ -75,15 +83,11 @@ def merge_sampling_rounds(previous, current):
 
 
 def check_rss(
-    result, output_file, *, previous_file=None, min_rss=5000,
-    max_retries=1, max_n_samples=None, n_parallel=1,
+    result, output_file, *, previous_file=None, min_rss=0,
+    max_retries=0, max_n_samples=2_000_000, n_parallel=1,
     shortfall_safety_margin=2.0,
 ):
     """Accumulate a round, rejection sample, and persist the next-round decision."""
-    import numpy as np
-    from bilby_pipe.utils import logger
-    from dingo.gw.result import RANDOM_STATE, Result
-
     output_file = Path(output_file)
     output_file.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_file.with_suffix(".rss.tmp")
@@ -148,9 +152,6 @@ def check_rss(
 def finish_round(result, output_file, *, decision_file, final_result, config_file,
                  next_config=None, **kwargs):
     """Publish a round, its next ordinary sampling INI, and the PRE decision."""
-    import shutil
-    import re
-
     state = check_rss(result, output_file, **kwargs)
     if state["next_samples"]:
         # Preserve Bilby's multiline dictionaries and every other setting verbatim.
@@ -167,7 +168,4 @@ def finish_round(result, output_file, *, decision_file, final_result, config_fil
 
 
 if __name__ == "__main__":
-    import sys
-    from urllib.parse import unquote
-
     sys.exit(pre_check(unquote(sys.argv[1])))

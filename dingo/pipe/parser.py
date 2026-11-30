@@ -3,6 +3,7 @@
 #
 
 import argparse
+import math
 
 import configargparse
 from packaging import version
@@ -27,25 +28,25 @@ _BILBY_PIPE_V1_8 = version.parse(bilby_pipe.__version__) >= version.parse("1.8.0
 def add_sampling_retry_arguments(parser):
     """Share retry limits and defaults between pipeline and result commands."""
     parser.add_argument(
-        "--min-rss", "--min_rss", type=int, default=5000,
+        "--min-rss", "--min_rss", type=int, default=0,
         help="Minimum rejection-sample count after importance sampling. "
-        "Use 0 to disable adaptive sampling.",
+        "Use 0 to disable adaptive sampling (the default).",
     )
     parser.add_argument(
-        "--max-n-samples", "--max_n_samples", type=noneint, default=None,
-        help="Maximum number of proposal samples requested in any additional "
-        "sampling round, including the 10000-proposal minimum. If exceeded, "
-        "finish with a low-RSS warning.",
+        "--max-n-samples", "--max_n_samples", type=int, default=2_000_000,
+        help="Positive integer limit on proposal samples requested in any additional "
+        "sampling round. If exceeded, finish with a low-RSS warning.",
     )
     parser.add_argument(
-        "--shortfall-safety-margin", "--shortfall_safety_margin", type=float, default=2.0,
+        "--shortfall-safety-margin", "--shortfall_safety_margin",
+        type=float, default=2.0,
         help="Multiplier on the RSS shortfall when estimating additional proposals. "
         "Each retry requests at least 10000 proposals.",
     )
     parser.add_argument(
-        "--max-retries", "--max_retries", type=int, default=1,
-        help="Maximum sampling restarts to reach min-rss. If exhausted, finish "
-        "with a low-RSS warning.",
+        "--max-retries", "--max_retries", type=int, default=0,
+        help="Maximum sampling restarts when min-rss is positive. "
+        "Defaults to 0 (no restarts); set a positive value to enable retries."
     )
 
 
