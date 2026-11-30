@@ -73,7 +73,7 @@ jobs:
           condor_master
           timeout 60 bash -c 'until condor_status -af Name | grep -q .; do sleep 2; done'
 
-      - name: Exercise Asimov and PESummary with metadata-only Dingo fixtures
+      - name: Run Asimov, Dingo, and PESummary on fixed strain with tiny networks
         run: >-
           runuser -u submituser -- env PATH="$E2E_PREFIX/bin:$PATH"
           python "$GITHUB_WORKSPACE/tests/e2e/asimov_htcondor.py"
@@ -94,7 +94,6 @@ jobs:
           path: |
             e2e_project/blueprints/
             e2e_project/fixtures/
-            e2e_project/environment/
             e2e_project/checkouts/
             e2e_project/working/
             e2e_project/pages/

@@ -21,17 +21,23 @@ pushes to ``main``, and manual dispatch.
 
 The test exercises real Asimov configuration, Dingo argument parsing and DAG
 construction, HTCondor scheduling and file transfers, and PESummary export
-and page generation. The Dingo generation, sampling, and importance-sampling
-executables are replaced by test workers in ``tests/e2e/mock_dingo.py``.
-The DAG builder's model loader is also replaced with a metadata-only loader.
-The workers write zero strain, 32 deterministic synthetic samples, unit
-weights, and fixed evidence. No inference, likelihood evaluation, GNPE
-iterations, or density recovery runs. Frequency assertions check configuration
-propagation into result metadata, not likelihood ASD masking or scientific
-accuracy.
+and page generation. The installed Dingo executables run unmodified:
+data generation reads fixed strain through ``data files``, then sampling
+(including two GNPE iterations and density recovery on 256 samples) and
+importance sampling run with a real likelihood. The results are not
+scientifically meaningful. Frequency assertions check configuration
+propagation into result metadata, not likelihood ASD masking.
 
-``tests/e2e/model_fixtures.py`` writes metadata-only checkpoints without
-network weights and a flat PSD. The multibanded domain has nodes at 20, 64,
+``tests/e2e/model_fixtures.py`` builds a 32-waveform IMRPhenomD dataset, a
+flat-PSD ASD dataset, and seeded white-noise strain. It then saves untrained
+transformer, GNPE initialization, and GNPE networks from Dingo's training
+preparation, so their metadata matches real training. With
+``num_flow_steps: 0``, each network is a tiny embedding followed by an
+identity-initialized linear map of a standard normal. Samples are therefore
+the standardization mean plus a standard-normal draw times the
+standardization scale. Some samples fall outside the prior and get zero weight.
+The GNPE kernel is widened to 0.1 s, so that an untrained network's detector
+times stay inside it. The multibanded domain has nodes at 20, 64,
 and 128 Hz, with 0.25 Hz spacing in the first band and 0.5 Hz in the second.
 The event uses the uniform 0.25 Hz base grid. Each analysis supplies
 ``available networks`` with an incompatible candidate first, followed by a
@@ -41,7 +47,7 @@ initializer while GNPE retains it. It does not test ranking several compatible
 networks or the explicit ``networks`` override.
 
 Both analyses run ``asimov apply -> manage build -> manage submit -> monitor``.
-HTCondor runs the mock Dingo workers with one CPU and 2 GB requested memory
+HTCondor runs the Dingo jobs with one CPU and 2 GB requested memory
 per job. The isolated mini pool has one CPU and 8 GB advertised memory, so
 jobs run serially. The larger memory advertisement accommodates
 asimov-pesummary's fixed 8192 MB request. Each analysis has a separate
@@ -52,7 +58,8 @@ uses one process and ten skymap samples per analysis.
 Assertions in ``assert_jobs_succeeded()`` and ``assert_outputs()`` in
 ``tests/e2e/asimov_htcondor.py`` check job exits, selected checkpoint paths,
 initializer selection, final ``finished`` ledger states, and readable
-multibanded results with 32 samples and finite synthetic evidence. They check
+multibanded results with 32 samples, some nonzero weights, and finite
+evidence. They check
 the H1 band 24--96 Hz and L1 band 28--112 Hz in result metadata. Each
 PESummary run must produce a nonempty ``home.html`` and readable posterior
 samples under the expected analysis label.
@@ -60,8 +67,7 @@ samples under the expected analysis label.
 The job has a 30-minute overall timeout, a 10-minute wait per Dingo DAG,
 and a 15-minute wait for PESummary. The driver uses ``condor_wait`` and sends
 command output directly to the terminal. It writes no diagnostic snapshots
-or success-report files. Blueprints, metadata fixtures, mock executables,
-native job logs, results and summary pages are retained for five days in CI.
+or success-report files. Blueprints, fixtures, native job logs, results and summary pages are retained for five days in CI.
 This dedicated script is not collected by the normal pytest suite.
 
 To run in an equivalent, already configured isolated pool, as an
@@ -74,4 +80,4 @@ The pool must advertise at least 8192 MB of memory for PESummary. Each run
 needs an empty output directory; old scheduler history does not affect it.
 The driver stores its Git identity in the disposable project, leaving your
 normal Git configuration untouched. Success prints
-``Passed: network selection, job orchestration, and PESummary.`` and exits zero.
+``Passed: network selection, Dingo inference, and PESummary.`` and exits zero.

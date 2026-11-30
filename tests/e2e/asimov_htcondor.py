@@ -1,10 +1,10 @@
-"""Run Asimov -> mocked Dingo workers -> PESummary on a local HTCondor pool.
+"""Run Asimov -> Dingo -> PESummary on a local HTCondor pool.
 
 Usage: python tests/e2e/asimov_htcondor.py /path/to/empty/project
 
-Test assertions are grouped in assert_jobs_succeeded() and assert_outputs().
-Metadata-only checkpoints live in model_fixtures.py; synthetic workers live in
-mock_dingo.py. No networks are built, trained, or saved. This script is not
+The installed dingo_pipe executables run unmodified on fixed strain, with tiny
+untrained networks (see model_fixtures.py and model.yaml). Test assertions are
+grouped in assert_jobs_succeeded() and assert_outputs(). This script is not
 collected by pytest.
 """
 
@@ -14,13 +14,13 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import h5py
 import numpy as np
 import yaml
-from mock_dingo import install_mock_executables
-from model_fixtures import create_model_checkpoints, write_noise_psd
+from model_fixtures import create_model_checkpoints, write_noise_psd, write_strain
 
 from dingo.gw.domains import MultibandedFrequencyDomain
 from dingo.gw.result import Result
@@ -31,6 +31,7 @@ ANALYSES = ("transformer", "gnpe")
 MINIMUM_FREQUENCY = {"H1": 24.0, "L1": 28.0}
 MAXIMUM_FREQUENCY = {"H1": 96.0, "L1": 112.0}
 NUM_SAMPLES = 32
+SAMPLE_RATE = 256
 
 
 def assert_jobs_succeeded(log_path: Path, expected_jobs: int) -> None:
@@ -63,6 +64,8 @@ def assert_outputs(event_name: str, checkpoints: dict[str, str]) -> None:
         result = Result(file_name=str(result_path))
         assert isinstance(result.domain, MultibandedFrequencyDomain), name
         assert len(result.samples) == NUM_SAMPLES, name
+        # Untrained networks put some samples outside the prior, but not all.
+        assert (result.samples["weights"] > 0).any(), name
         assert np.isfinite(result.log_evidence), name
         assert result.minimum_frequency == MINIMUM_FREQUENCY, name
         assert result.maximum_frequency == MAXIMUM_FREQUENCY, name
@@ -121,12 +124,11 @@ def initialize_project(directory: Path) -> None:
         "[init]\n\tdefaultBranch = master\n"
     )
     os.environ["GIT_CONFIG_GLOBAL"] = str(git_config)
-    environment = install_mock_executables(directory / "environment")
     run_command("asimov", "init", "Dingo integration smoke test")
     for key, value in (
         ("condor/user", getpass.getuser()),
         ("condor/cache_time", "0"),
-        ("pipelines/environment", environment),
+        ("pipelines/environment", sys.prefix),
         ("general/webroot", "pages"),
         ("logging/print level", "warning"),
     ):
@@ -134,7 +136,7 @@ def initialize_project(directory: Path) -> None:
 
 
 def build_project_blueprint() -> dict:
-    """Configure small CPU jobs whose Dingo workers generate synthetic results."""
+    """Configure small, single-CPU Dingo jobs."""
     project = load_yaml(EXAMPLES / "project_dingo.yaml")
     pipeline = project["pipelines"]["dingo"]
     pipeline["scheduler"].pop("CUDA Global Memory Mb", None)
@@ -166,6 +168,8 @@ def build_project_blueprint() -> dict:
             "batch size": 16,
             "num gnpe iterations": 2,
             "sampling seed": 42,
+            # The default density recovery draws 400k samples.
+            "density recovery settings": {"num_samples": 256},
         }
     )
     pipeline["plotting"] = False
@@ -177,22 +181,26 @@ def build_project_blueprint() -> dict:
     return project
 
 
-def configure_event(event: dict, psd_path: str) -> None:
-    """Configure simulated data and detector-specific lower frequency bounds."""
+def configure_event(event: dict, psd_path: str, strain_paths: dict) -> None:
+    """Configure fixed strain files and detector-specific lower frequency bounds."""
+    event["data"].pop("frame types")
     event["data"].update(
         {
             "segment length": 4,
             "psd length": 4,
-            "gaussian noise": True,
-            "n simulation": 1,
-            "generation seed": 42,
+            "data files": strain_paths,
+            # Any channel except GWOSC, which would fetch open data instead.
+            "channels": {
+                detector: f"{detector}:DINGO-E2E"
+                for detector in event["interferometers"]
+            },
         }
     )
     event["psds"] = {detector: psd_path for detector in event["interferometers"]}
     event["likelihood"].update(
         {
             "minimum frequency": MINIMUM_FREQUENCY,
-            "sample rate": 256,
+            "sample rate": SAMPLE_RATE,
         }
     )
 
@@ -242,7 +250,8 @@ def main() -> None:
     fixture_directory.mkdir()
     checkpoints = create_model_checkpoints(event, settings, fixture_directory)
     psd_path = write_noise_psd(settings, fixture_directory / "psd.txt")
-    configure_event(event, psd_path)
+    strain_paths = write_strain(event, SAMPLE_RATE, fixture_directory)
+    configure_event(event, psd_path, strain_paths)
     apply_blueprint("project", build_project_blueprint())
     apply_blueprint("event", event)
     apply_analyses(event["name"], checkpoints)
@@ -264,7 +273,7 @@ def main() -> None:
     run_command("asimov", "monitor")
 
     assert_outputs(event["name"], checkpoints)
-    print("Passed: network selection, job orchestration, and PESummary.", flush=True)
+    print("Passed: network selection, Dingo inference, and PESummary.", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,8 @@
-# Metadata-only fixtures. No network architecture, weights, or training recipe.
+# Tiny untrained networks for the Asimov smoke test. With num_flow_steps: 0, the
+# flow is a single linear layer, initialized to the identity, on a standard normal.
+# Samples are therefore mean + std * z, using the standardization that
+# set_train_transforms computes from the priors. The embedding still runs on the
+# real strain.
 dataset_settings:
   domain:
     type: MultibandedFrequencyDomain
@@ -30,9 +34,11 @@ dataset_settings:
     phase: default
     luminosity_distance: 100.0
     geocent_time: 0.0
+  num_samples: 32
 
 train_settings:
   data:
+    train_fraction: 0.9
     extrinsic_prior:
       dec: default
       ra: default
@@ -40,25 +46,51 @@ train_settings:
       psi: default
       luminosity_distance: bilby.core.prior.Uniform(minimum=2000.0, maximum=4000.0)
     inference_parameters: [chirp_mass, mass_ratio, phase, luminosity_distance, geocent_time, ra, dec, psi]
-    # Scales for deterministic synthetic samples, without a network.
-    standardization:
-      mean:
-        chirp_mass: 30.0
-        mass_ratio: 0.8
-        phase: 3.14
-        luminosity_distance: 3000.0
-        geocent_time: 0.0
-        ra: 3.14
-        dec: 0.0
-        psi: 1.57
-      std:
-        chirp_mass: 0.3
-        mass_ratio: 0.02
-        phase: 0.3
-        luminosity_distance: 100.0
-        geocent_time: 0.01
-        ra: 0.3
-        dec: 0.2
-        psi: 0.2
   model:
     posterior_model_type: normalizing_flow
+    posterior_kwargs:
+      num_flow_steps: 0
+      # Required by the builder, but unused without flow steps.
+      base_transform_kwargs:
+        hidden_dim: 8
+        num_transform_blocks: 1
+        activation: elu
+        dropout_probability: 0.0
+        num_bins: 4
+        base_transform_type: rq-coupling
+  training:
+    stage_0:
+      epochs: 1
+      freeze_rb_layer: True
+      optimizer:
+        type: adam
+        lr: 1.0e-4
+      scheduler:
+        type: cosine
+        T_max: 1
+      batch_size: 16
+
+embedding:
+  transformer:
+    tokenizer_kwargs:
+      hidden_dims: [16]
+      activation: elu
+    transformer_kwargs:
+      d_model: 16
+      dim_feedforward: 16
+      nhead: 2
+      dropout: 0.0
+      num_layers: 1
+      norm_first: True
+    pooling: cls
+    final_net_kwargs:
+      output_dim: 8
+  resnet:
+    output_dim: 8
+    hidden_dims: [16]
+    activation: elu
+    dropout: 0.0
+    svd:
+      num_training_samples: 16
+      num_validation_samples: 4
+      size: 8
