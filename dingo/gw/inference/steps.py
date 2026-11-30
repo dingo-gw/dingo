@@ -2,6 +2,7 @@
 synthetic-phase-psi factors, and the coordinate reparametrizations."""
 
 from __future__ import annotations
+from functools import partial
 import logging
 import time
 from typing import Optional
@@ -17,6 +18,10 @@ from torchvision.transforms import Compose
 from dingo.core.density import (
     interpolated_log_prob_multi,
     interpolated_sample_and_log_prob_multi,
+)
+from dingo.core.density.interpolation import (
+    interpolated_log_prob,
+    interpolated_sample_and_log_prob,
 )
 from dingo.core.inference.steps import (
     Factor,
@@ -50,32 +55,85 @@ def _to_numpy(v) -> np.ndarray:
     return np.asarray(v)
 
 
-def _stacked_phase_grid_terms(likelihood, theta, num_processes):
-    """Compute `likelihood.phase_grid_terms` for each row of `theta`, in parallel, and
-    stack the per-sample arrays along a leading axis for a single call to
-    `log_likelihood_from_phase_grid_terms`."""
-    terms_per_sample = apply_func_with_multiprocessing(
-        likelihood.phase_grid_terms,
-        theta,
-        num_processes,
-    )
-    return {
-        # The mode orders are the same for every sample.
-        "m_vals": terms_per_sample[0]["m_vals"],
-        "deltas": terms_per_sample[0]["deltas"],
-        **{
-            k: np.array([t[k] for t in terms_per_sample])
-            for k in ("kappa2_modes", "rho2opt_const", "rho2opt_crossterms")
-        },
-    }
-
-
 def _floored_density(log_density, uniform_weight):
     """Exponentiate log densities, rescaled to a maximum of 1 along the last axis, and
     add a constant floor of `uniform_weight` times the mean. The result is
     unnormalized and strictly positive, so importance weights stay finite."""
     density = np.exp(log_density - np.amax(log_density, axis=-1, keepdims=True))
     return density + density.mean(axis=-1, keepdims=True) * uniform_weight
+
+
+def _exact_angle_row(theta, *, likelihood, phases, psis, uniform_weight, draw, cache):
+    """Use one waveform's terms through the final angle draw, then discard them."""
+    phase_input = theta.pop("_phase_input")
+    psi_input = theta.pop("_psi_input") if psis is not None else None
+    terms = likelihood.phase_grid_terms(theta)
+    evaluate = partial(likelihood.log_likelihood_from_phase_grid_terms, terms)
+
+    def angle(grid, log_density, value):
+        density = _floored_density(log_density, uniform_weight)
+        if draw:
+            return interpolated_sample_and_log_prob(grid, density, value)
+        return value, interpolated_log_prob(grid, density, value)
+
+    if psis is None:
+        psi = theta["psi"]
+        phase_profile = evaluate(phases, np.array([psi]))[:, 0]
+    else:
+        # Marginalize over psi. Its periodic endpoint repeats the first column.
+        grid = evaluate(phases, psis)[:, :-1]
+        peak = grid.max(axis=1)
+        phase_profile = peak + np.log(np.exp(grid - peak[:, None]).sum(axis=1))
+
+    phase, log_q = angle(phases, phase_profile, phase_input)
+    angles = [phase]
+    if psis is not None:
+        conditional = evaluate(np.array([phase]), psis)[0]
+        psi, log_q_psi = angle(psis, conditional, psi_input)
+        angles.append(psi)
+        log_q += log_q_psi
+    if not draw:
+        return (log_q,)
+    if cache:
+        angles.append(evaluate(np.array([phase]), np.array([psi]))[0, 0])
+    return (*angles, log_q)
+
+
+def _exact_angles(factor, context, given, theta_i=None):
+    """Map whole rows to scalar outputs; only the worker owns its angle grids."""
+    reference = next(iter(given.values()))
+    device = reference.device if torch.is_tensor(reference) else None
+    theta = pd.DataFrame({k: _to_numpy(v) for k, v in given.items()})
+    likelihood = context.likelihood(
+        use_base_domain=factor.use_base_domain, wfg_updates=factor.wfg_updates
+    )
+    draw = theta_i is None
+    # Keep bilby's draws in the original order: all phase uniforms, then all psi
+    # uniforms. Each worker receives the same inputs regardless of scheduling.
+    for name in factor.parameters:
+        theta[f"_{name}_input"] = (
+            bilby.core.utils.random.rng.uniform(size=len(theta))
+            if draw
+            else _to_numpy(theta_i[name])
+        )
+    recover = partial(
+        _exact_angle_row,
+        likelihood=likelihood,
+        phases=np.linspace(0, 2 * np.pi, factor.n_grid_phase),
+        psis=(
+            np.linspace(0, np.pi, factor.n_grid_psi)
+            if "psi" in factor.parameters
+            else None
+        ),
+        uniform_weight=factor.uniform_weight,
+        draw=draw,
+        cache=factor.cache_log_likelihood,
+    )
+    names = factor.produces if draw else []
+    rows = apply_func_with_multiprocessing(recover, theta, factor.num_processes)
+    columns = rows.reshape(len(theta), len(names) + 1).T
+    samples = {k: torch.as_tensor(v, device=device) for k, v in zip(names, columns)}
+    return samples, torch.as_tensor(columns[-1], device=device)
 
 
 def _sample_phase_22(d_inner_h, uniform_weight):
@@ -259,31 +317,24 @@ class SyntheticPhaseFactor(Factor):
                 ).waveform_generator,
                 self.approximation_22_mode,
             )
-        if self.approximation_22_mode:
-            terms = self._terms_22(given, context)
-            new_phase = _sample_phase_22(terms["d_inner_h"], self.uniform_weight)
-            log_prob = _log_prob_phase_22(
-                terms["d_inner_h"], new_phase, self.uniform_weight
-            )
-        else:
-            phases, phase_posterior, terms = self._phase_profile(given, context)
-            new_phase, log_prob = interpolated_sample_and_log_prob_multi(
-                phases, phase_posterior, self.num_processes
-            )
+        if not self.approximation_22_mode:
+            result = _exact_angles(self, context, given)
+            logger.info(f"Done. This took {time.time() - t0:.2f} s.")
+            return result
+        terms = self._terms_22(given, context)
+        new_phase = _sample_phase_22(terms["d_inner_h"], self.uniform_weight)
+        log_prob = _log_prob_phase_22(
+            terms["d_inner_h"], new_phase, self.uniform_weight
+        )
         samples = {"phase": torch.as_tensor(new_phase, device=device)}
         if self.cache_log_likelihood:
             # Exact log likelihood at the drawn (off-grid) phase, see class docstring.
             likelihood = context.likelihood(
                 use_base_domain=self.use_base_domain, wfg_updates=self.wfg_updates
             )
-            if self.approximation_22_mode:
-                log_likelihood = likelihood.log_likelihood_22_from_terms(
-                    terms, new_phase[:, None]
-                )[:, 0]
-            else:
-                log_likelihood = likelihood.log_likelihood_from_phase_grid_terms(
-                    terms, new_phase[:, None], _to_numpy(given["psi"])[:, None]
-                )[:, 0, 0]
+            log_likelihood = likelihood.log_likelihood_22_from_terms(
+                terms, new_phase[:, None]
+            )[:, 0]
             samples["log_likelihood_cache"] = torch.as_tensor(
                 log_likelihood, device=device
             )
@@ -292,18 +343,15 @@ class SyntheticPhaseFactor(Factor):
 
     def log_prob(self, theta_i, context, given=None):
         """Evaluate `log q(phase | theta_rest, d)` at the given phases (re-plug / IS)."""
+        if not self.approximation_22_mode:
+            _, log_prob = _exact_angles(self, context, given, theta_i)
+            return log_prob
         reference = next(iter(given.values()))
         device = reference.device if torch.is_tensor(reference) else None
         phase = _to_numpy(theta_i["phase"])
-        if self.approximation_22_mode:
-            log_prob = _log_prob_phase_22(
-                self._terms_22(given, context)["d_inner_h"], phase, self.uniform_weight
-            )
-        else:
-            phases, phase_posterior, _ = self._phase_profile(given, context)
-            log_prob = interpolated_log_prob_multi(
-                phases, phase_posterior, phase, self.num_processes
-            )
+        log_prob = _log_prob_phase_22(
+            self._terms_22(given, context)["d_inner_h"], phase, self.uniform_weight
+        )
         return torch.as_tensor(log_prob, device=device)
 
     def describe(self) -> dict:
@@ -323,25 +371,6 @@ class SyntheticPhaseFactor(Factor):
             "use_base_domain": self.use_base_domain,
             "cache_log_likelihood": self.cache_log_likelihood,
         }
-
-    def _phase_profile(self, given, context):
-        """For the exact mode sum: the phase grid and the mass-covered (un-normalized)
-        phase distribution, one row per sample (evaluate `log L` on the grid,
-        exponentiate shifted by the per-row max, and add the uniform floor), and the
-        stacked mode terms of the likelihood. Each mode m contributes
-        exp(-i m phase), which needs spin_conversion_phase = 0; one waveform
-        evaluation per sample gives the terms, evaluated on the grid for all samples
-        at once."""
-        theta = pd.DataFrame({k: _to_numpy(v) for k, v in given.items()})
-        likelihood = context.likelihood(
-            use_base_domain=self.use_base_domain, wfg_updates=self.wfg_updates
-        )
-        phases = np.linspace(0, 2 * np.pi, self.n_grid_phase)
-        terms = _stacked_phase_grid_terms(likelihood, theta, self.num_processes)
-        phase_log_posterior = likelihood.log_likelihood_from_phase_grid_terms(
-            terms, phases, theta["psi"].to_numpy()[:, None]
-        )[..., 0]
-        return phases, _floored_density(phase_log_posterior, self.uniform_weight), terms
 
     def _terms_22(self, given, context):
         """For the (2, 2) path: the stacked `phase_grid_terms_22` of all rows of
@@ -380,7 +409,7 @@ class SyntheticPhasePsiFactor(Factor):
     the waveform generator's `spin_conversion_phase = 0`, see
     `StationaryGaussianGWLikelihood.phase_grid_terms`. The proposal is
     `q(phase) q(psi | phase)`. `q(phase)` is the likelihood on a (phase, psi) grid
-    summed over psi, evaluated in chunks of rows sized by `max_grid_elements`.
+    summed over psi for one proposal row at a time.
     `q(psi | phase)` is the likelihood on the psi grid at the drawn phase itself,
     not at a phase grid point.
 
@@ -407,9 +436,6 @@ class SyntheticPhasePsiFactor(Factor):
     annotation column `log_likelihood_cache`. As in `SyntheticPhaseFactor`, this
     requires an exact phase dependence, which is checked before the first draw.
     """
-
-    # Upper bound on the (chunk, n_grid_phase, n_grid_psi) grid held at once, in elements.
-    max_grid_elements = 8_000_000
 
     def __init__(
         self,
@@ -487,46 +513,31 @@ class SyntheticPhasePsiFactor(Factor):
                 ).waveform_generator,
                 self.approximation_22_mode,
             )
-        if self.approximation_22_mode:
-            likelihood, terms, psis, psi_posterior = self._psi_profile_22(
-                given, context
-            )
-            new_psi, log_prob_psi = interpolated_sample_and_log_prob_multi(
-                psis, psi_posterior, self.num_processes
-            )
-            terms_at_psi = {
-                k: v[:, 0]
-                for k, v in likelihood.terms_22_at_psi(terms, new_psi[:, None]).items()
-            }
-            new_phase = _sample_phase_22(terms_at_psi["d_inner_h"], self.uniform_weight)
-            log_prob_phase = _log_prob_phase_22(
-                terms_at_psi["d_inner_h"], new_phase, self.uniform_weight
-            )
-        else:
-            likelihood, terms, phases, phase_posterior = self._phase_profile(
-                given, context
-            )
-            new_phase, log_prob_phase = interpolated_sample_and_log_prob_multi(
-                phases, phase_posterior, self.num_processes
-            )
-            psis, psi_posterior = self._psi_profile(likelihood, terms, new_phase)
-            new_psi, log_prob_psi = interpolated_sample_and_log_prob_multi(
-                psis, psi_posterior, self.num_processes
-            )
+        if not self.approximation_22_mode:
+            result = _exact_angles(self, context, given)
+            logger.info(f"Done. This took {time.time() - t0:.2f} s.")
+            return result
+        likelihood, terms, psis, psi_posterior = self._psi_profile_22(given, context)
+        new_psi, log_prob_psi = interpolated_sample_and_log_prob_multi(
+            psis, psi_posterior, self.num_processes
+        )
+        terms_at_psi = {
+            k: v[:, 0]
+            for k, v in likelihood.terms_22_at_psi(terms, new_psi[:, None]).items()
+        }
+        new_phase = _sample_phase_22(terms_at_psi["d_inner_h"], self.uniform_weight)
+        log_prob_phase = _log_prob_phase_22(
+            terms_at_psi["d_inner_h"], new_phase, self.uniform_weight
+        )
         samples = {
             "phase": torch.as_tensor(new_phase, device=device),
             "psi": torch.as_tensor(new_psi, device=device),
         }
         if self.cache_log_likelihood:
             # Exact log likelihood at the drawn (off-grid) point, from the same terms.
-            if self.approximation_22_mode:
-                log_likelihood = likelihood.log_likelihood_22_from_terms(
-                    terms_at_psi, new_phase[:, None]
-                )[:, 0]
-            else:
-                log_likelihood = likelihood.log_likelihood_from_phase_grid_terms(
-                    terms, new_phase[:, None], new_psi[:, None]
-                )[:, 0, 0]
+            log_likelihood = likelihood.log_likelihood_22_from_terms(
+                terms_at_psi, new_phase[:, None]
+            )[:, 0]
             samples["log_likelihood_cache"] = torch.as_tensor(
                 log_likelihood, device=device
             )
@@ -536,34 +547,23 @@ class SyntheticPhasePsiFactor(Factor):
     def log_prob(self, theta_i, context, given=None):
         """Evaluate the log probability of the given angles, rebuilding both
         distributions from `given`. See `Factor.log_prob`."""
+        if not self.approximation_22_mode:
+            _, log_prob = _exact_angles(self, context, given, theta_i)
+            return log_prob
         reference = next(iter(given.values()))
         device = reference.device if torch.is_tensor(reference) else None
         phase, psi = _to_numpy(theta_i["phase"]), _to_numpy(theta_i["psi"])
-        if self.approximation_22_mode:
-            likelihood, terms, psis, psi_posterior = self._psi_profile_22(
-                given, context
-            )
-            log_prob_psi = interpolated_log_prob_multi(
-                psis, psi_posterior, psi, self.num_processes
-            )
-            terms_at_psi = {
-                k: v[:, 0]
-                for k, v in likelihood.terms_22_at_psi(terms, psi[:, None]).items()
-            }
-            log_prob_phase = _log_prob_phase_22(
-                terms_at_psi["d_inner_h"], phase, self.uniform_weight
-            )
-        else:
-            likelihood, terms, phases, phase_posterior = self._phase_profile(
-                given, context
-            )
-            log_prob_phase = interpolated_log_prob_multi(
-                phases, phase_posterior, phase, self.num_processes
-            )
-            psis, psi_posterior = self._psi_profile(likelihood, terms, phase)
-            log_prob_psi = interpolated_log_prob_multi(
-                psis, psi_posterior, psi, self.num_processes
-            )
+        likelihood, terms, psis, psi_posterior = self._psi_profile_22(given, context)
+        log_prob_psi = interpolated_log_prob_multi(
+            psis, psi_posterior, psi, self.num_processes
+        )
+        terms_at_psi = {
+            k: v[:, 0]
+            for k, v in likelihood.terms_22_at_psi(terms, psi[:, None]).items()
+        }
+        log_prob_phase = _log_prob_phase_22(
+            terms_at_psi["d_inner_h"], phase, self.uniform_weight
+        )
         return torch.as_tensor(log_prob_phase + log_prob_psi, device=device)
 
     def describe(self) -> dict:
@@ -584,59 +584,6 @@ class SyntheticPhasePsiFactor(Factor):
             "use_base_domain": self.use_base_domain,
             "cache_log_likelihood": self.cache_log_likelihood,
         }
-
-    def _phase_profile(self, given, context):
-        """Return the likelihood, the stacked phase grid terms of all rows of `given`,
-        the phase grid, and `q(phase)` on it: the likelihood on the (phase, psi) grid
-        summed over psi, then floored; unnormalized, shape (N, n_grid_phase)."""
-        theta = pd.DataFrame({k: _to_numpy(v) for k, v in given.items()})
-        likelihood = context.likelihood(
-            use_base_domain=self.use_base_domain, wfg_updates=self.wfg_updates
-        )
-        terms = _stacked_phase_grid_terms(likelihood, theta, self.num_processes)
-        phases = np.linspace(0, 2 * np.pi, self.n_grid_phase)
-        psis = np.linspace(0, np.pi, self.n_grid_psi)
-        n = len(theta)
-        chunk = max(1, self.max_grid_elements // (self.n_grid_phase * self.n_grid_psi))
-        log_marginal = np.empty((n, self.n_grid_phase))
-        for start in range(0, n, chunk):
-            sl = slice(start, start + chunk)
-            grid = likelihood.log_likelihood_from_phase_grid_terms(
-                {
-                    **terms,
-                    **{
-                        k: terms[k][sl]
-                        for k in ("kappa2_modes", "rho2opt_const", "rho2opt_crossterms")
-                    },
-                },
-                phases,
-                psis,
-            )
-            # Drop the endpoint psi = pi: psi has period pi, so it repeats the
-            # phase-dependent psi = 0 column and would double-count it.
-            # A plain numpy logsumexp: scipy's is 2-4x slower on this strided grid
-            # when the grid size is small.
-            grid = grid[..., :-1]
-            peak = grid.max(axis=-1)
-            log_marginal[sl] = peak + np.log(
-                np.exp(grid - peak[..., None]).sum(axis=-1)
-            )
-        return (
-            likelihood,
-            terms,
-            phases,
-            _floored_density(log_marginal, self.uniform_weight),
-        )
-
-    def _psi_profile(self, likelihood, terms, phase):
-        """Return the psi grid and `q(psi | phase)` on it: the likelihood on the psi
-        grid at each row's `phase` (off the phase grid), floored; unnormalized, shape
-        (N, n_grid_psi)."""
-        psis = np.linspace(0, np.pi, self.n_grid_psi)
-        log_conditional = likelihood.log_likelihood_from_phase_grid_terms(
-            terms, np.asarray(phase)[:, None], psis
-        )[:, 0, :]
-        return psis, _floored_density(log_conditional, self.uniform_weight)
 
     def _psi_profile_22(self, given, context):
         """Return the likelihood, the stacked (2, 2) terms of all rows of `given`, the

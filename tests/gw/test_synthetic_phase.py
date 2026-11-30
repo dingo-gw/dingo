@@ -154,17 +154,6 @@ def test_phase_22_draws_match_the_psi_factor():
     np.testing.assert_allclose(log_prob.numpy(), replug.numpy())
 
 
-def test_profile_exact_mode_runs():
-    n, n_grid = 4, 129
-    factor = SyntheticPhaseFactor(
-        conditioning=["chirp_mass"], n_grid_phase=n_grid, approximation_22_mode=False
-    )
-    phases, profile, _ = factor._phase_profile(_given(n), _MockContext())
-    assert phases.shape == (n_grid,)
-    assert profile.shape == (n, n_grid)
-    assert (profile > 0).all()
-
-
 def test_sample_shapes_and_range():
     n = 6
     factor = SyntheticPhaseFactor(
@@ -326,26 +315,85 @@ def test_phase_psi_factor_produces_both_angles():
         factor.sample_and_log_prob(2, _MockContext(), _given(n))
 
 
-def test_phase_psi_profile_marginal_matches_formula():
-    # q(phase) is the psi-marginal of exp(log L) over the psi grid without its
-    # duplicated endpoint psi = pi (plus the floor), computed here in chunks of samples.
-    n, weight = 5, 0.01
-    factor = _psi_factor(uniform_weight=weight)
-    factor.max_grid_elements = (
-        2 * factor.n_grid_phase * factor.n_grid_psi
-    )  # 2 rows/chunk
-    given = _given(n)
-    _, _, phases, profile = factor._phase_profile(given, _MockContext())
-    psis = np.linspace(0, np.pi, factor.n_grid_psi)
-    cm = given["chirp_mass"].numpy()
-    log_l = _MockLikelihood.log_l_phase_psi(
-        cm[:, None, None], phases[None, :, None], psis[None, None, :]
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("num_processes", [1, 3])
+def test_exact_draws_match_reference_grid(joint, num_processes):
+    from dingo.core.density.interpolation import interpolated_sample_and_log_prob
+
+    n = 72  # More than two Pool chunks.
+    factor = (
+        _psi_factor(num_processes=num_processes)
+        if joint
+        else SyntheticPhaseFactor(
+            conditioning=["chirp_mass", "psi"],
+            n_grid_phase=65,
+            num_processes=num_processes,
+        )
     )
-    expected = np.exp(log_l[..., :-1]).sum(axis=-1)
-    expected /= expected.max(axis=1, keepdims=True)
-    expected += expected.mean(axis=1, keepdims=True) * weight
-    assert profile.shape == (n, factor.n_grid_phase)
-    assert np.allclose(profile, expected)
+    given = _given(n)
+    given["psi"] = torch.linspace(0.1, 2.1, n, dtype=torch.float64)
+    phases = np.linspace(0, 2 * np.pi, factor.n_grid_phase)
+    psis = np.linspace(0, np.pi, factor.n_grid_psi) if joint else None
+    _seed(7)
+    phase_uniforms = bilby_random.rng.uniform(size=n)
+    psi_uniforms = bilby_random.rng.uniform(size=n) if joint else None
+
+    def draw(grid, density, uniform):
+        density = density + density.mean() * factor.uniform_weight
+        return interpolated_sample_and_log_prob(grid, density, uniform)
+
+    expected = []
+    for i, cm in enumerate(given["chirp_mass"].numpy()):
+        if joint:
+            # Integrate over psi, excluding its duplicated periodic endpoint.
+            density = np.exp(
+                _MockLikelihood.log_l_phase_psi(cm, phases[:, None], psis[:-1])
+            ).sum(axis=1)
+        else:
+            density = np.exp(
+                _MockLikelihood.log_l_phase_psi(cm, phases, given["psi"][i].item())
+            )
+        phase, log_q = draw(phases, density, phase_uniforms[i])
+        if joint:
+            conditional = np.exp(_MockLikelihood.log_l_phase_psi(cm, phase, psis))
+            psi, psi_q = draw(psis, conditional, psi_uniforms[i])
+            expected.append((phase, psi, log_q + psi_q))
+        else:
+            expected.append((phase, log_q))
+
+    _seed(7)
+    samples, log_q = factor.sample_and_log_prob(1, _MockContext(), given)
+    actual = np.column_stack([samples[k] for k in factor.parameters] + [log_q])
+    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_exact_recovery_maps_once_and_returns_only_scalars(monkeypatch, joint):
+    from dingo.gw.inference import steps
+
+    mapped_shapes = []
+    original = steps.apply_func_with_multiprocessing
+
+    def record(*args, **kwargs):
+        rows = original(*args, **kwargs)
+        mapped_shapes.append(rows.shape)
+        return rows
+
+    monkeypatch.setattr(steps, "apply_func_with_multiprocessing", record)
+    factor = (
+        _psi_factor(cache_log_likelihood=True)
+        if joint
+        else SyntheticPhaseFactor(
+            conditioning=["chirp_mass", "psi"],
+            n_grid_phase=65,
+            cache_log_likelihood=True,
+        )
+    )
+    given = _given(5)
+    draws, log_q = factor.sample_and_log_prob(1, _MockContext(), given)
+    replug = factor.log_prob(draws, _MockContext(), given)
+    np.testing.assert_allclose(replug, log_q)
+    assert mapped_shapes == [(5, len(draws) + 1), (5, 1)]
 
 
 def test_phase_psi_log_prob_replug_matches_sample():
@@ -360,23 +408,6 @@ def test_phase_psi_log_prob_replug_matches_sample():
         {"phase": block["phase"], "psi": block["psi"]}, context, given
     )
     assert np.allclose(log_prob.numpy(), replug.numpy())
-
-
-def test_phase_psi_conditional_follows_the_drawn_phase():
-    # q(psi | phase) is built at the phase actually drawn, not at a grid point or a
-    # fixed phase: the mock's psi profile changes shape with cos(phase), so an
-    # evaluation at the wrong phase gives a different profile.
-    factor = _psi_factor(n_grid_psi=33)
-    given = _given(4)
-    likelihood, terms, _, _ = factor._phase_profile(given, _MockContext())
-    phase = np.array([0.3, 2.0, 3.4, 5.0])
-    psis, profile = factor._psi_profile(likelihood, terms, phase)
-    log_l = _MockLikelihood.log_l_phase_psi(
-        given["chirp_mass"].numpy()[:, None], phase[:, None], psis[None, :]
-    )
-    expected = np.exp(log_l - log_l.max(axis=-1, keepdims=True))
-    expected += expected.mean(axis=-1, keepdims=True) * factor.uniform_weight
-    assert np.allclose(profile, expected)
 
 
 def test_phase_psi_density_is_normalized():
