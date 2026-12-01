@@ -731,10 +731,18 @@ def train_epoch(
 
     if grad_norms and (pm.rank is None or pm.rank == 0):
         norms = torch.stack(grad_norms).float().cpu()
+        # Non-finite norms come from steps that AMP's GradScaler skips (overflow).
+        finite = norms[norms.isfinite()]
+        stats = (
+            f"median {finite.median():.3g}, max {finite.max():.3g}"
+            if len(finite)
+            else "no finite values"
+        )
         print(
-            f"Gradient norm before clipping: median {norms.median():.3g}, "
-            f"max {norms.max():.3g}; clipped {int((norms > gradient_clip_norm).sum())}"
-            f"/{len(norms)} steps (gradient_clip_norm {gradient_clip_norm})."
+            f"Gradient norm before clipping: {stats}; clipped "
+            f"{int((finite > gradient_clip_norm).sum())}/{len(norms)} steps, "
+            f"{len(norms) - len(finite)} non-finite "
+            f"(gradient_clip_norm {gradient_clip_norm})."
         )
 
     return loss_info.get_avg(), loss_info.get_iteration()
