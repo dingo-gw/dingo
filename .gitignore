@@ -157,6 +157,11 @@ CLAUDE.local.md
 dingo-et-venv/
 outdir*/
 LIGO/zenodo
+#ignore directory  "temporary_files"
+temporary_files/
+
+
+
 
 
 Catalogue_global_ordered.txtusefull_code/mass_range_test/Catalogue_global_ordered.txt

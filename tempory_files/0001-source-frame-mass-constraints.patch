@@ -1,0 +1,1002 @@
+From 137453d06e1aa42d9eddc1ea4634d0114845a73e Mon Sep 17 00:00:00 2001
+From: claude <a@b>
+Date: Fri, 27 Nov 2026 08:44:52 +0000
+Subject: [PATCH] Add source-frame mass constraints for training and inference
+
+---
+ dingo/gw/dataset/waveform_dataset.py        |  27 +-
+ dingo/gw/gwutils.py                         |  13 +-
+ dingo/gw/inference/context.py               |   3 +-
+ dingo/gw/injection.py                       |   5 +-
+ dingo/gw/prior.py                           |  54 +++-
+ dingo/gw/source_frame.py                    | 288 ++++++++++++++++++++
+ dingo/gw/training/train_builders.py         |  52 +++-
+ dingo/gw/transforms/parameter_transforms.py |  34 ++-
+ docs/source/training.md                     |   8 +
+ tests/gw/test_source_frame_constraints.py   | 287 +++++++++++++++++++
+ 10 files changed, 759 insertions(+), 12 deletions(-)
+ create mode 100644 dingo/gw/source_frame.py
+ create mode 100644 tests/gw/test_source_frame_constraints.py
+
+diff --git a/dingo/gw/dataset/waveform_dataset.py b/dingo/gw/dataset/waveform_dataset.py
+index ae670ba..4e779e2 100644
+--- a/dingo/gw/dataset/waveform_dataset.py
++++ b/dingo/gw/dataset/waveform_dataset.py
+@@ -66,6 +66,9 @@ class WaveformDataset(DingoDataset, torch.utils.data.Dataset):
+         self.decompression_transform = None
+         self.file_handle = None
+         self.precision = precision
++        # Maps dataset indices to rows of the HDF5 file when polarizations are left on
++        # disk and the dataset has been subset with select_samples().
++        self._disk_index = None
+ 
+         if leave_waveforms_on_disk:
+             leave_on_disk_keys = ["polarizations"]
+@@ -277,10 +280,13 @@ class WaveformDataset(DingoDataset, torch.utils.data.Dataset):
+                 # Open hdf5 file
+                 self.file_handle = h5py.File(self.file_name, "r")
+ 
++            disk_idx = batched_idx
++            if self._disk_index is not None:
++                disk_idx = self._disk_index[np.asarray(batched_idx)].tolist()
+             polarizations = recursive_hdf5_load(
+                 self.file_handle,
+                 keys=self._leave_on_disk_keys,
+-                idx=batched_idx,
++                idx=disk_idx,
+                 dtype_map=self.dtype_map,
+             )["polarizations"]
+             # Apply domain update to set waveform to zero for f < f_min
+@@ -349,6 +355,25 @@ class WaveformDataset(DingoDataset, torch.utils.data.Dataset):
+         if self.file_handle is not None:
+             self.file_handle.close()
+ 
++    def select_samples(self, indices) -> None:
++        """
++        Restrict the dataset in place to the given (increasing) sample indices.
++
++        Works both for waveforms held in memory and for waveforms left on disk (in
++        which case an index map into the HDF5 file is kept).
++        """
++        indices = np.unique(np.asarray(indices, dtype=np.int64))
++        self.parameters = self.parameters.iloc[indices].reset_index(drop=True)
++        if "polarizations" in self._leave_on_disk_keys:
++            if self._disk_index is None:
++                self._disk_index = indices
++            else:
++                self._disk_index = self._disk_index[indices]
++        else:
++            self.polarizations = {
++                k: v[indices] for k, v in self.polarizations.items()
++            }
++
+     def parameter_mean_std(self):
+         mean = self.parameters.mean().to_dict()
+         std = self.parameters.std().to_dict()
+diff --git a/dingo/gw/gwutils.py b/dingo/gw/gwutils.py
+index 26869e2..5d6f5b7 100644
+--- a/dingo/gw/gwutils.py
++++ b/dingo/gw/gwutils.py
+@@ -74,7 +74,11 @@ def get_mismatch(a, b, domain, asd_file=None):
+ 
+ 
+ def get_standardization_dict(
+-    extrinsic_prior_dict, wfd, selected_parameters, transform=None
++    extrinsic_prior_dict,
++    wfd,
++    selected_parameters,
++    transform=None,
++    numerical_parameters=(),
+ ):
+     """
+     Calculates the mean and standard deviation of parameters. This is needed for
+@@ -90,6 +94,10 @@ def get_standardization_dict(
+         Operator that will generate samples for parameters contained in
+         selected_parameters that are not contained in the intrinsic or extrinsic prior.
+         (E.g., H1_time, L1_time_proxy)
++    numerical_parameters : list[str]
++        Extrinsic parameters whose distribution at train time differs from their
++        prior (e.g. luminosity_distance under source-frame mass constraints). Their
++        mean and standard deviation are estimated by sampling through the transform.
+ 
+     Returns
+     -------
+@@ -119,6 +127,9 @@ def get_standardization_dict(
+     # luminosity_distance) in intrinsic parameters by the extrinsic ones
+     mean = {**mean_intrinsic, **mean_extrinsic}
+     std = {**std_intrinsic, **std_extrinsic}
++    for p in numerical_parameters:
++        mean.pop(p, None)
++        std.pop(p, None)
+ 
+     # For all remaining parameters that require standardization, we use the transform
+     # to sample these and estimate the mean and standard deviation numerically.
+diff --git a/dingo/gw/inference/context.py b/dingo/gw/inference/context.py
+index 8b2bd24..32a09e8 100644
+--- a/dingo/gw/inference/context.py
++++ b/dingo/gw/inference/context.py
+@@ -524,7 +524,8 @@ class GWSamplerContext:
+             intrinsic_prior = self.model_metadata["dataset_settings"]["intrinsic_prior"]
+             extrinsic_prior = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
+             self._prior = build_prior_with_defaults(
+-                {**intrinsic_prior, **extrinsic_prior}
++                {**intrinsic_prior, **extrinsic_prior},
++                data_settings.get("source_frame_mass_constraints"),
+             )
+         return self._prior
+ 
+diff --git a/dingo/gw/injection.py b/dingo/gw/injection.py
+index eb9a409..e2bb552 100644
+--- a/dingo/gw/injection.py
++++ b/dingo/gw/injection.py
+@@ -421,7 +421,10 @@ class Injection(GWSignal):
+         extrinsic_prior = get_extrinsic_prior_dict(
+             metadata["train_settings"]["data"]["extrinsic_prior"]
+         )
+-        prior = build_prior_with_defaults({**intrinsic_prior, **extrinsic_prior})
++        prior = build_prior_with_defaults(
++            {**intrinsic_prior, **extrinsic_prior},
++            metadata["train_settings"]["data"].get("source_frame_mass_constraints"),
++        )
+ 
+         return cls(
+             prior=prior,
+diff --git a/dingo/gw/prior.py b/dingo/gw/prior.py
+index 48f7433..47f4c55 100644
+--- a/dingo/gw/prior.py
++++ b/dingo/gw/prior.py
+@@ -7,8 +7,10 @@ from bilby.gw.conversion import (
+ )
+ from bilby.core.prior import Uniform, Sine, Cosine
+ 
++from dingo.gw.source_frame import SourceFrameMassConstraints
++
+ import numpy as np
+-from typing import Dict, Set, Any
++from typing import Dict, Set, Any, Optional
+ import warnings
+ 
+ # Silence INFO and WARNING messages from bilby
+@@ -145,7 +147,33 @@ default_inference_parameters = [
+ ]
+ 
+ 
+-def build_prior_with_defaults(prior_settings: Dict[str, str]):
++class BBHSourceFramePriorDict(BBHPriorDict):
++    """
++    BBHPriorDict whose conversion function also generates the redshift and the
++    source-frame masses, so that Constraint priors on mass_1_source, mass_2_source,
++    total_mass_source or chirp_mass_source are actually evaluated. (With the plain
++    BBHPriorDict they would be silently ignored: bilby skips constraint keys that the
++    conversion function does not produce.)
++    """
++
++    def __init__(self, dictionary=None, source_frame=None, **kwargs):
++        self.source_frame = source_frame
++        super().__init__(dictionary=dictionary, **kwargs)
++
++    def default_conversion_function(self, sample):
++        out_sample = super().default_conversion_function(sample)
++        if self.source_frame is not None and "luminosity_distance" in out_sample:
++            out_sample.update(self.source_frame.source_frame_masses(out_sample))
++        return out_sample
++
++    def copy(self):
++        return self.__class__(dictionary=dict(self), source_frame=self.source_frame)
++
++
++def build_prior_with_defaults(
++    prior_settings: Dict[str, str],
++    source_frame_mass_constraints: Optional[dict] = None,
++):
+     """
+     Generate BBHPriorDict based on dictionary of prior settings,
+     allowing for default values.
+@@ -159,6 +187,11 @@ def build_prior_with_defaults(prior_settings: Dict[str, str]):
+             * a string for a custom prior, e.g.,
+                "Uniform(minimum=10.0, maximum=80.0, name=None, latex_label=None, unit=None, boundary=None)"
+ 
++    source_frame_mass_constraints: dict, optional
++        The ``source_frame_mass_constraints`` entry of the train settings. If given,
++        the corresponding Constraint priors are added, and the returned prior
++        generates source-frame masses to evaluate them.
++
+     Depending on the particular prior choices the dimensionality of a
+     parameter sample obtained from the returned GWPriorDict will vary.
+     """
+@@ -168,7 +201,22 @@ def build_prior_with_defaults(prior_settings: Dict[str, str]):
+         if v == "default":
+             full_prior_settings[k] = default_intrinsic_dict[k]
+ 
+-    return BBHPriorDict(full_prior_settings)
++    if not source_frame_mass_constraints:
++        return BBHPriorDict(full_prior_settings)
++
++    prior = BBHSourceFramePriorDict(full_prior_settings)
++    if "luminosity_distance" not in prior:
++        raise ValueError(
++            "source_frame_mass_constraints require a luminosity_distance prior."
++        )
++    # Size the redshift table from the same distance prior as at train time, so the
++    # table (and hence every redshift) is identical in training and inference.
++    prior.source_frame = SourceFrameMassConstraints.from_settings(
++        source_frame_mass_constraints,
++        max_distance=prior["luminosity_distance"].maximum,
++    )
++    prior.update(prior.source_frame.prior_constraints())
++    return prior
+ 
+ 
+ def split_off_extrinsic_parameters(theta):
+diff --git a/dingo/gw/source_frame.py b/dingo/gw/source_frame.py
+new file mode 100644
+index 0000000..6e4c036
+--- /dev/null
++++ b/dingo/gw/source_frame.py
+@@ -0,0 +1,288 @@
++"""
++Constraints on source-frame masses.
++
++A source-frame mass is m_source = m_detector / (1 + z), with z the redshift at the
++luminosity distance. In Dingo the detector-frame masses live in the waveform dataset
++(intrinsic prior) while the luminosity distance is drawn at train time (extrinsic
++prior), so a source-frame constraint couples the two. This module implements the
++constraint once, so that training and inference use exactly the same prior:
++
++* at train time the waveform dataset is thinned with acceptance probability
++  P(d allowed | masses), and the luminosity distance is drawn from the extrinsic
++  prior truncated to the allowed range. Together this samples exactly from
++  p(intrinsic) p(d) 1[constraint] / Z;
++* at inference time the same constraint is added to the prior as a bilby
++  Constraint, with a conversion function that generates the source-frame masses.
++
++Train settings (``data`` section)::
++
++    source_frame_mass_constraints:
++      mass_1_source:
++        maximum: 100.0
++      # optional: any key of mass_1_source, mass_2_source, total_mass_source,
++      # chirp_mass_source with minimum and/or maximum
++      # cosmology: Planck15   # optional, bilby default if omitted
++      # z_max: 50.0           # optional, see below
++
++Distance and redshift are related through a lookup table, which must cover the
++luminosity_distance prior. By default its upper redshift is chosen automatically:
++starting from z = 1 it is doubled until the table reaches twice the prior's maximum
++distance (the margin keeps posterior samples that leak slightly beyond the prior
++inside the table). Setting z_max overrides this.
++"""
++
++from typing import Dict, Optional, Tuple
++
++import numpy as np
++from bilby.core.prior import Constraint
++
++SOURCE_FRAME_MASS_KEYS = (
++    "mass_1_source",
++    "mass_2_source",
++    "total_mass_source",
++    "chirp_mass_source",
++)
++
++
++def detector_frame_masses(parameters) -> Dict[str, np.ndarray]:
++    """Detector-frame mass_1, mass_2, total_mass, chirp_mass (float64 arrays) from
++    (chirp_mass, mass_ratio) or (mass_1, mass_2). mass_ratio = m2 / m1 <= 1."""
++    if "chirp_mass" in parameters and "mass_ratio" in parameters:
++        mc = np.asarray(parameters["chirp_mass"], dtype=np.float64)
++        q = np.asarray(parameters["mass_ratio"], dtype=np.float64)
++        total = mc * (1.0 + q) ** 1.2 / q**0.6
++        m1 = total / (1.0 + q)
++        m2 = q * m1
++    elif "mass_1" in parameters and "mass_2" in parameters:
++        m1 = np.asarray(parameters["mass_1"], dtype=np.float64)
++        m2 = np.asarray(parameters["mass_2"], dtype=np.float64)
++        total = m1 + m2
++        mc = (m1 * m2) ** 0.6 / total**0.2
++    else:
++        raise KeyError(
++            "Source-frame mass constraints need either (chirp_mass, mass_ratio) or "
++            f"(mass_1, mass_2) among the parameters; got {list(parameters.keys())}."
++        )
++    return {"mass_1": m1, "mass_2": m2, "total_mass": m1 + m2, "chirp_mass": mc}
++
++
++class SourceFrameMassConstraints:
++    """Bounds on source-frame masses, and the distance-redshift relation to apply
++    them. Redshift and distance are interpolated on a fixed grid, so training and
++    inference agree exactly."""
++
++    def __init__(
++        self,
++        bounds: Dict[str, dict],
++        cosmology: Optional[str] = None,
++        max_distance: Optional[float] = None,
++        z_max: Optional[float] = None,
++        num_grid: int = 4000,
++    ):
++        """
++        Parameters
++        ----------
++        bounds : dict
++            {key: {"minimum": ..., "maximum": ...}} for source-frame mass keys.
++        cosmology : str, optional
++            Passed to bilby.gw.cosmology.get_cosmology; bilby's default if None.
++        max_distance : float, optional
++            Maximum of the luminosity_distance prior (Mpc). Used to choose the
++            redshift range of the lookup table when z_max is not given.
++        z_max : float, optional
++            Explicit upper redshift of the lookup table; overrides max_distance.
++        num_grid : int
++            Number of log-spaced redshift grid points.
++        """
++        if not bounds:
++            raise ValueError("No source-frame mass constraints given.")
++        self.bounds = {}
++        for key, b in bounds.items():
++            if key not in SOURCE_FRAME_MASS_KEYS:
++                raise ValueError(
++                    f"Unknown source-frame constraint {key!r}; allowed keys are "
++                    f"{SOURCE_FRAME_MASS_KEYS}."
++                )
++            if not isinstance(b, dict) or not set(b) <= {"minimum", "maximum"} or not b:
++                raise ValueError(
++                    f"Constraint {key!r} must be a dict with 'minimum' and/or "
++                    f"'maximum', got {b!r}."
++                )
++            minimum = float(b.get("minimum", 0.0))
++            maximum = float(b.get("maximum", np.inf))
++            if not 0.0 <= minimum < maximum:
++                raise ValueError(f"Invalid bounds for {key!r}: [{minimum}, {maximum}].")
++            self.bounds[key] = (minimum, maximum)
++
++        self.cosmology = cosmology
++        self.z_max_setting = None if z_max is None else float(z_max)
++        self.num_grid = int(num_grid)
++
++        from bilby.gw.cosmology import get_cosmology
++
++        cosmo = get_cosmology(cosmology)
++        if z_max is not None:
++            if not z_max > 0:
++                raise ValueError(f"z_max must be positive, got {z_max}.")
++            self.z_max = float(z_max)
++        elif max_distance is not None:
++            self.z_max = self._automatic_z_max(cosmo, max_distance)
++        else:
++            raise ValueError(
++                "Either z_max or the maximum of the luminosity_distance prior "
++                "(max_distance) is needed to build the redshift table."
++            )
++        self._z = np.concatenate([[0.0], np.geomspace(1e-6, self.z_max, self.num_grid)])
++        self._d = cosmo.luminosity_distance(self._z).to("Mpc").value
++
++    #: Distance margin of the automatic table range, and its largest allowed redshift.
++    DISTANCE_MARGIN = 2.0
++    Z_LIMIT = 1.0e4
++
++    @classmethod
++    def _automatic_z_max(cls, cosmo, max_distance) -> float:
++        """Smallest z = 2^k (k >= 0) whose luminosity distance is at least
++        DISTANCE_MARGIN * max_distance. Deterministic, so training and inference
++        build the same table from the same prior."""
++        max_distance = float(max_distance)
++        if not np.isfinite(max_distance) or max_distance <= 0:
++            raise ValueError(
++                f"Cannot choose the redshift table range automatically for a "
++                f"luminosity_distance prior with maximum {max_distance}; set z_max in "
++                f"source_frame_mass_constraints."
++            )
++        target = cls.DISTANCE_MARGIN * max_distance
++        z = 1.0
++        while cosmo.luminosity_distance(z).to("Mpc").value < target:
++            z *= 2.0
++            if z > cls.Z_LIMIT:
++                raise ValueError(
++                    f"luminosity_distance prior maximum {max_distance} Mpc needs a "
++                    f"redshift above {cls.Z_LIMIT}; check the prior or set z_max."
++                )
++        return z
++
++    @classmethod
++    def from_settings(
++        cls, settings: Optional[dict], max_distance: Optional[float] = None
++    ):
++        """Build from the train-settings entry; returns None if it is absent/empty.
++
++        max_distance is the maximum of the luminosity_distance prior, used to size
++        the redshift table unless the settings give z_max."""
++        if not settings:
++            return None
++        settings = dict(settings)
++        cosmology = settings.pop("cosmology", None)
++        z_max = settings.pop("z_max", None)
++        return cls(
++            settings, cosmology=cosmology, max_distance=max_distance, z_max=z_max
++        )
++
++    @property
++    def grid_max_distance(self) -> float:
++        """Largest luminosity distance (Mpc) covered by the redshift grid."""
++        return float(self._d[-1])
++
++    def redshift(self, luminosity_distance):
++        """Redshift at the given luminosity distance(s); NaN beyond the table.
++
++        NaN (rather than an error) lets prior evaluation proceed on posterior samples
++        that leak far outside the prior: their source-frame masses are NaN, which
++        fails every Constraint, so they get zero prior weight. Inside the prior the
++        table is always sufficient (checked when sampling)."""
++        d = np.asarray(luminosity_distance, dtype=np.float64)
++        return np.interp(d, self._d, self._z, right=np.nan)
++
++    def luminosity_distance(self, redshift):
++        """Inverse of redshift(); +inf beyond the grid (i.e. not reachable)."""
++        z = np.asarray(redshift, dtype=np.float64)
++        return np.interp(z, self._z, self._d, right=np.inf)
++
++    def source_frame_masses(self, parameters) -> Dict[str, np.ndarray]:
++        """Redshift and all source-frame masses for a sample containing masses and
++        luminosity_distance."""
++        z = self.redshift(parameters["luminosity_distance"])
++        masses = detector_frame_masses(parameters)
++        out = {"redshift": z}
++        for k, m in masses.items():
++            out[f"{k}_source"] = m / (1.0 + z)
++        return out
++
++    def distance_bounds(self, parameters) -> Tuple[np.ndarray, np.ndarray]:
++        """Allowed luminosity-distance interval [lo, hi] for each set of detector-frame
++        masses. m_det / (1+z) <= max  <=>  z >= m_det / max - 1  (lower distance
++        bound); m_det / (1+z) >= min  <=>  z <= m_det / min - 1 (upper bound)."""
++        masses = detector_frame_masses(parameters)
++        shape = np.shape(masses["mass_1"])
++        lo = np.zeros(shape)
++        hi = np.full(shape, np.inf)
++        for key, (minimum, maximum) in self.bounds.items():
++            m_det = masses[key[: -len("_source")]]
++            if np.isfinite(maximum):
++                z_lo = np.maximum(m_det / maximum - 1.0, 0.0)
++                lo = np.maximum(lo, self.luminosity_distance(z_lo))
++            if minimum > 0.0:
++                z_hi = m_det / minimum - 1.0
++                d_hi = np.where(
++                    z_hi < 0.0, -np.inf, self.luminosity_distance(np.maximum(z_hi, 0.0))
++                )
++                hi = np.minimum(hi, d_hi)
++        return lo, hi
++
++    def _cdf_interval(self, distance_prior, parameters):
++        if np.isfinite(distance_prior.maximum) and (
++            distance_prior.maximum > self.grid_max_distance
++        ):
++            raise ValueError(
++                f"luminosity_distance prior extends to {distance_prior.maximum} Mpc, "
++                f"beyond the redshift table ({self.grid_max_distance:.0f} Mpc, "
++                f"z_max={self.z_max}); increase z_max or remove it to choose the "
++                f"range automatically."
++            )
++        lo, hi = self.distance_bounds(parameters)
++        lo = np.clip(lo, distance_prior.minimum, distance_prior.maximum)
++        hi = np.clip(hi, distance_prior.minimum, distance_prior.maximum)
++        f_lo = np.asarray(distance_prior.cdf(lo), dtype=np.float64)
++        f_hi = np.asarray(distance_prior.cdf(hi), dtype=np.float64)
++        f_hi = np.where(hi > lo, np.maximum(f_hi, f_lo), f_lo)
++        return f_lo, f_hi
++
++    def acceptance_probability(self, distance_prior, parameters) -> np.ndarray:
++        """P(constraint satisfied | masses) when d ~ distance_prior."""
++        f_lo, f_hi = self._cdf_interval(distance_prior, parameters)
++        return np.clip(f_hi - f_lo, 0.0, 1.0)
++
++    def sample_distance(self, distance_prior, parameters) -> np.ndarray:
++        """Draw d ~ distance_prior truncated to the allowed range (inverse-CDF)."""
++        f_lo, f_hi = self._cdf_interval(distance_prior, parameters)
++        if np.any(f_hi <= f_lo):
++            raise ValueError(
++                "Some waveforms admit no luminosity distance satisfying the "
++                "source-frame mass constraints. The waveform dataset should have been "
++                "thinned in build_dataset(); check that the constraints in the train "
++                "settings match the ones used there."
++            )
++        u = np.random.uniform(f_lo, f_hi)
++        return np.asarray(distance_prior.rescale(u), dtype=np.float64)
++
++    def prior_constraints(self) -> Dict[str, Constraint]:
++        """bilby Constraint priors to add to a PriorDict for inference."""
++        return {
++            key: Constraint(minimum=minimum, maximum=maximum, name=key)
++            for key, (minimum, maximum) in self.bounds.items()
++        }
++
++    def to_settings(self) -> dict:
++        settings = {
++            k: {
++                **({"minimum": mn} if mn > 0 else {}),
++                **({"maximum": mx} if np.isfinite(mx) else {}),
++            }
++            for k, (mn, mx) in self.bounds.items()
++        }
++        if self.cosmology is not None:
++            settings["cosmology"] = self.cosmology
++        if self.z_max_setting is not None:
++            settings["z_max"] = self.z_max_setting
++        return settings
+diff --git a/dingo/gw/training/train_builders.py b/dingo/gw/training/train_builders.py
+index 95ed1e5..89ca8d5 100644
+--- a/dingo/gw/training/train_builders.py
++++ b/dingo/gw/training/train_builders.py
+@@ -12,7 +12,8 @@ from dingo.gw.dataset.waveform_dataset import WaveformDataset
+ from dingo.gw.domains import build_domain
+ from dingo.gw.gwutils import *
+ from dingo.gw.noise.asd_dataset import ASDDataset
+-from dingo.gw.prior import default_inference_parameters
++from dingo.gw.prior import BBHExtrinsicPriorDict, default_inference_parameters
++from dingo.gw.source_frame import SourceFrameMassConstraints
+ from dingo.gw.SVD import SVDBasis
+ from dingo.gw.transforms import (
+     AddWhiteNoiseComplex,
+@@ -68,9 +69,50 @@ def build_dataset(
+         svd_size_update=data_settings.get("svd_size_update"),
+         leave_waveforms_on_disk=leave_waveforms_on_disk,
+     )
++    if data_settings.get("source_frame_mass_constraints"):
++        apply_source_frame_mass_constraints(wfd, data_settings)
+     return wfd
+ 
+ 
++def apply_source_frame_mass_constraints(
++    wfd: WaveformDataset, data_settings: dict, seed: int = 0
++) -> None:
++    """
++    Thin the waveform dataset (in place) so that, combined with drawing the
++    luminosity distance from its truncated prior at train time
++    (SampleExtrinsicParameters), training samples follow the constrained prior
++
++        p(intrinsic) p(d) 1[source-frame masses within bounds] / Z.
++
++    Each waveform is kept with probability P(d allowed | detector-frame masses) under
++    the extrinsic luminosity_distance prior. A fixed seed makes the selection
++    reproducible, so that resumed runs (and the train/test split) see the same data.
++    """
++    extrinsic_prior = BBHExtrinsicPriorDict(
++        get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
++    )
++    distance_prior = extrinsic_prior["luminosity_distance"]
++    source_frame = SourceFrameMassConstraints.from_settings(
++        data_settings["source_frame_mass_constraints"],
++        max_distance=distance_prior.maximum,
++    )
++    acceptance = source_frame.acceptance_probability(distance_prior, wfd.parameters)
++    rng = np.random.default_rng(seed)
++    keep = np.flatnonzero(rng.uniform(size=len(acceptance)) < acceptance)
++    if len(keep) == 0:
++        raise ValueError(
++            "No waveforms are compatible with source_frame_mass_constraints and the "
++            "luminosity_distance prior."
++        )
++    print(
++        f"Source-frame mass constraints {source_frame.to_settings()}: keeping "
++        f"{len(keep)} of {len(acceptance)} waveforms (mean acceptance "
++        f"{acceptance.mean():.3f}; {np.mean(acceptance == 0):.3f} of the dataset "
++        f"cannot satisfy the constraints at any allowed distance)."
++    )
++    wfd.select_samples(keep)
++
++
+ def set_train_transforms(
+     wfd: WaveformDataset,
+     data_settings: dict,
+@@ -129,8 +171,9 @@ def set_train_transforms(
+     ref_time = data_settings["ref_time"]
+ 
+     # Build transforms.
++    source_frame_mass_constraints = data_settings.get("source_frame_mass_constraints")
+     transforms = [
+-        SampleExtrinsicParameters(extrinsic_prior_dict),
++        SampleExtrinsicParameters(extrinsic_prior_dict, source_frame_mass_constraints),
+         GetDetectorTimes(ifo_list, ref_time),
+     ]
+ 
+@@ -195,6 +238,11 @@ def set_train_transforms(
+             wfd,
+             data_settings["inference_parameters"] + data_settings["context_parameters"],
+             torchvision.transforms.Compose(transforms),
++            # The constrained distance distribution differs from its prior, so
++            # estimate it by sampling through the transforms.
++            numerical_parameters=(
++                ["luminosity_distance"] if source_frame_mass_constraints else []
++            ),
+         )
+         data_settings["standardization"] = standardization_dict
+ 
+diff --git a/dingo/gw/transforms/parameter_transforms.py b/dingo/gw/transforms/parameter_transforms.py
+index aff5889..4a2f150 100644
+--- a/dingo/gw/transforms/parameter_transforms.py
++++ b/dingo/gw/transforms/parameter_transforms.py
+@@ -2,24 +2,49 @@ import numpy as np
+ import torch
+ import pandas as pd
+ from dingo.gw.prior import BBHExtrinsicPriorDict
++from dingo.gw.source_frame import SourceFrameMassConstraints
+ from .utils import get_batch_size_of_input_sample
+ 
+ 
+ class SampleExtrinsicParameters(object):
+     """
+     Sample extrinsic parameters and add them to sample in a separate dictionary.
++
++    If source_frame_mass_constraints is given, the luminosity distance is drawn from
++    its prior truncated to the range in which the source-frame masses of the
++    (detector-frame) intrinsic parameters satisfy the constraints. Combined with the
++    thinning of the waveform dataset in build_dataset(), this samples exactly from the
++    constrained joint prior.
+     """
+ 
+-    def __init__(self, extrinsic_prior_dict):
++    def __init__(self, extrinsic_prior_dict, source_frame_mass_constraints=None):
+         self.extrinsic_prior_dict = extrinsic_prior_dict
+         self.prior = BBHExtrinsicPriorDict(extrinsic_prior_dict)
++        self.source_frame_mass_constraints = source_frame_mass_constraints
++        self.source_frame = None
++        if source_frame_mass_constraints:
++            if "luminosity_distance" not in self.prior:
++                raise ValueError(
++                    "source_frame_mass_constraints require luminosity_distance in the "
++                    "extrinsic prior."
++                )
++            self.source_frame = SourceFrameMassConstraints.from_settings(
++                source_frame_mass_constraints,
++                max_distance=self.prior["luminosity_distance"].maximum,
++            )
+ 
+     def __call__(self, input_sample):
+         sample = input_sample.copy()
+         batched, batch_size = get_batch_size_of_input_sample(input_sample)
+         extrinsic_parameters = self.prior.sample(batch_size if batched else None)
++        if self.source_frame is not None:
++            extrinsic_parameters["luminosity_distance"] = (
++                self.source_frame.sample_distance(
++                    self.prior["luminosity_distance"], input_sample["parameters"]
++                )
++            )
+         extrinsic_parameters = {
+-            k: v.astype(np.float32) if batched else float(v)
++            k: np.asarray(v).astype(np.float32) if batched else float(v)
+             for k, v in extrinsic_parameters.items()
+         }
+         sample["extrinsic_parameters"] = extrinsic_parameters
+@@ -27,7 +52,10 @@ class SampleExtrinsicParameters(object):
+ 
+     @property
+     def reproduction_dict(self):
+-        return {"extrinsic_prior_dict": self.extrinsic_prior_dict}
++        return {
++            "extrinsic_prior_dict": self.extrinsic_prior_dict,
++            "source_frame_mass_constraints": self.source_frame_mass_constraints,
++        }
+ 
+ 
+ class SelectStandardizeRepackageParameters(object):
+diff --git a/docs/source/training.md b/docs/source/training.md
+index 6a106cf..085dcc5 100644
+--- a/docs/source/training.md
++++ b/docs/source/training.md
+@@ -39,6 +39,10 @@ data:
+ #   kernel:
+ #     chirp_mass: bilby.core.prior.Uniform(minimum=-0.005, maximum=0.005)
+ # context_parameters: [ra, dec]  # Further conditioning parameters, pinned per event at inference.
++# source_frame_mass_constraints:  # Bounds on source-frame masses; see below.
++#   mass_1_source:
++#     maximum: 100.0
++#   # z_max: 50.0  # optional; by default chosen from the luminosity_distance prior
+   inference_parameters: default
+ 
+ model:
+@@ -130,6 +134,10 @@ The train settings file is grouped into **four sections:**
+ 
+ These settings point to a saved dataset of waveform polarizations and describe the transforms to obtain detector waveforms. A detailed description of these settings is available [here](training_transforms.ipynb#building-the-transforms).
+ 
++#### Source-frame mass constraints
++
++The waveform dataset samples detector-frame masses, and the luminosity distance is only drawn at train time, so a bound on a *source-frame* mass couples the two priors. `source_frame_mass_constraints` sets such bounds (`minimum` and/or `maximum`) on any of `mass_1_source`, `mass_2_source`, `total_mass_source` and `chirp_mass_source`; an optional `cosmology` key selects the cosmology (bilby's default, Planck15, otherwise). Distances are converted to redshifts with a lookup table whose range is chosen automatically to cover twice the maximum of the `luminosity_distance` prior; an optional `z_max` key sets its upper redshift explicitly (needed only for a prior without a finite maximum). The network is then trained on the constrained joint prior: each waveform is kept with the probability that a distance drawn from the `luminosity_distance` prior satisfies the bounds, and the distance is drawn from that prior truncated to the allowed range. At inference the same bounds are part of the model prior as `Constraint`s, so importance sampling and injections use the same prior. Thinning discards waveforms, so choose the detector-frame mass prior of the dataset to match: the largest useful detector-frame mass is the source-frame maximum times 1 + z at the maximum distance.
++
+ ### `model`
+ 
+ This describes the model architecture, including network type and hyperparameters. All of these settings are described in the section on [](network_architecture.ipynb).
+diff --git a/tests/gw/test_source_frame_constraints.py b/tests/gw/test_source_frame_constraints.py
+new file mode 100644
+index 0000000..788fccd
+--- /dev/null
++++ b/tests/gw/test_source_frame_constraints.py
+@@ -0,0 +1,287 @@
++"""Source-frame mass constraints: exactness of the training-time sampling (dataset
++thinning + truncated distance) against brute-force rejection from the joint prior,
++and consistency of the inference-time prior with the same constraint."""
++
++import h5py
++import numpy as np
++import pandas as pd
++import pytest
++from scipy.stats import ks_2samp
++
++from bilby.gw.prior import BBHPriorDict
++from dingo.gw.dataset.waveform_dataset import WaveformDataset
++from dingo.gw.prior import BBHExtrinsicPriorDict, build_prior_with_defaults
++from dingo.gw.source_frame import SourceFrameMassConstraints, detector_frame_masses
++from dingo.gw.training.train_builders import apply_source_frame_mass_constraints
++from dingo.gw.transforms import SampleExtrinsicParameters
++
++CONSTRAINTS = {"total_mass_source": {"maximum": 100.0}}
++DISTANCE_PRIOR = (
++    "bilby.core.prior.Uniform(minimum=100.0, maximum=6000.0, name='luminosity_distance')"
++)
++DATA_SETTINGS = {
++    "extrinsic_prior": {"luminosity_distance": DISTANCE_PRIOR},
++    "source_frame_mass_constraints": CONSTRAINTS,
++}
++DOMAIN = {"type": "UniformFrequencyDomain", "f_min": 20.0, "f_max": 32.0, "delta_f": 1.0}
++
++
++def _intrinsic(n, seed):
++    rng = np.random.default_rng(seed)
++    return pd.DataFrame(
++        {
++            "chirp_mass": rng.uniform(20.0, 80.0, n),
++            "mass_ratio": rng.uniform(0.25, 1.0, n),
++            "luminosity_distance": 100.0,
++            "geocent_time": 0.0,
++        }
++    )
++
++
++def _wfd(parameters, tmp_path=None):
++    n = len(parameters)
++    num_bins = int(DOMAIN["f_max"] / DOMAIN["delta_f"]) + 1
++    # Encode the row index in the waveform so that the selection can be checked.
++    pol = np.repeat(np.arange(n, dtype=float)[:, None], num_bins, axis=1) + 0j
++    polarizations = {"h_plus": pol, "h_cross": pol}
++    if tmp_path is None:
++        return WaveformDataset(
++            dictionary={
++                "settings": {"domain": DOMAIN},
++                "parameters": parameters,
++                "polarizations": polarizations,
++            },
++            precision="double",
++        )
++    WaveformDataset(
++        dictionary={
++            "settings": {"domain": DOMAIN},
++            "parameters": parameters,
++            "polarizations": polarizations,
++        }
++    ).to_file(tmp_path / "wfd.hdf5")
++    return WaveformDataset(
++        file_name=str(tmp_path / "wfd.hdf5"),
++        precision="double",
++        leave_waveforms_on_disk=True,
++    )
++
++
++def test_distance_bounds_enforce_constraint():
++    sf = SourceFrameMassConstraints(
++        {"mass_1_source": {"maximum": 60.0}, "chirp_mass_source": {"minimum": 10.0}},
++        z_max=20.0,
++    )
++    params = _intrinsic(2000, 1)
++    lo, hi = sf.distance_bounds(params)
++    for frac in (0.0, 0.5, 1.0):
++        ok = np.isfinite(hi) & (hi > lo)
++        d = lo[ok] + frac * (np.minimum(hi[ok], 1e5) - lo[ok])
++        sub = {k: params[k].to_numpy()[ok] for k in params}
++        sub["luminosity_distance"] = d
++        m = sf.source_frame_masses(sub)
++        assert np.all(m["mass_1_source"] <= 60.0 * (1 + 1e-6))
++        assert np.all(m["chirp_mass_source"] >= 10.0 * (1 - 1e-6))
++
++
++def test_training_distribution_matches_joint_rejection():
++    """Thinning + truncated distance == rejection sampling of the joint prior."""
++    np.random.seed(0)
++    n = 40_000
++    d_prior = BBHExtrinsicPriorDict({"luminosity_distance": DISTANCE_PRIOR})[
++        "luminosity_distance"
++    ]
++    sf = SourceFrameMassConstraints(CONSTRAINTS, max_distance=d_prior.maximum)
++
++    # Dingo's construction.
++    wfd = _wfd(_intrinsic(n, 2))
++    apply_source_frame_mass_constraints(wfd, DATA_SETTINGS)
++    params = {k: wfd.parameters[k].to_numpy() for k in wfd.parameters}
++    d_dingo = sf.sample_distance(d_prior, params)
++    mt_dingo = detector_frame_masses(params)["total_mass"]
++
++    # Brute force: independent draws, reject the joint sample.
++    ref = _intrinsic(n, 3)
++    d_ref = d_prior.sample(n)
++    m_src = detector_frame_masses(ref)["total_mass"] / (1 + sf.redshift(d_ref))
++    keep = m_src <= 100.0
++    mt_ref = detector_frame_masses(ref)["total_mass"][keep]
++
++    assert ks_2samp(d_dingo, d_ref[keep]).pvalue > 1e-3
++    assert ks_2samp(mt_dingo, mt_ref).pvalue > 1e-3
++    m_dingo = mt_dingo / (1 + sf.redshift(d_dingo))
++    assert np.all(m_dingo <= 100.0 * (1 + 1e-6))
++
++
++@pytest.mark.parametrize("on_disk", [False, True])
++def test_select_samples(tmp_path, on_disk):
++    params = _intrinsic(50, 4)
++    wfd = _wfd(params, tmp_path if on_disk else None)
++    keep = np.array([1, 4, 7, 30, 49])
++    wfd.select_samples(keep)
++    assert len(wfd) == len(keep)
++    for i, k in enumerate(keep):
++        sample = wfd[i]
++        assert np.isclose(sample["parameters"]["chirp_mass"], params["chirp_mass"][k])
++        assert np.allclose(sample["waveform"]["h_plus"][int(DOMAIN["f_min"]) :], k)
++    # Nested selection composes with the existing index map.
++    wfd.select_samples([0, 3])
++    assert np.isclose(wfd[1]["parameters"]["chirp_mass"], params["chirp_mass"][30])
++
++
++def test_sample_extrinsic_parameters_batched_and_unbatched():
++    np.random.seed(1)
++    transform = SampleExtrinsicParameters(
++        {"luminosity_distance": DISTANCE_PRIOR, "ra": 0.0, "dec": 0.0, "psi": 0.0,
++         "geocent_time": 0.0},
++        CONSTRAINTS,
++    )
++    sf = transform.source_frame
++    params = _intrinsic(500, 5)
++    params = params[sf.acceptance_probability(transform.prior["luminosity_distance"], params) > 0]
++    batch = transform({"parameters": {k: params[k].to_numpy() for k in params}})
++    d = batch["extrinsic_parameters"]["luminosity_distance"]
++    assert d.dtype == np.float32 and d.shape == (len(params),)
++    total = detector_frame_masses(params)["total_mass"]
++    assert np.all(total / (1 + sf.redshift(d)) <= 100.0 * (1 + 1e-4))
++
++    single = transform({"parameters": params.iloc[0].to_dict()})
++    assert isinstance(single["extrinsic_parameters"]["luminosity_distance"], float)
++    assert transform.reproduction_dict["source_frame_mass_constraints"] == CONSTRAINTS
++
++
++def test_inference_prior_evaluates_constraint():
++    settings = {
++        "chirp_mass": "bilby.core.prior.Uniform(minimum=20.0, maximum=80.0)",
++        "mass_ratio": "bilby.core.prior.Uniform(minimum=0.25, maximum=1.0)",
++        "luminosity_distance": DISTANCE_PRIOR,
++    }
++    sample = {
++        "chirp_mass": np.array([70.0, 70.0]),
++        "mass_ratio": np.array([1.0, 1.0]),
++        # total ~161 Msun detector frame: z~0.02 -> violates; z~1 -> fine.
++        "luminosity_distance": np.array([100.0, 6000.0]),
++    }
++    constrained = build_prior_with_defaults(settings, CONSTRAINTS)
++    assert "total_mass_source" in constrained
++    np.testing.assert_array_equal(constrained.evaluate_constraints(sample), [0, 1])
++    # Survives copy() and the plain prior is unchanged.
++    np.testing.assert_array_equal(constrained.copy().evaluate_constraints(sample), [0, 1])
++    plain = build_prior_with_defaults(settings)
++    assert type(plain) is BBHPriorDict
++    np.testing.assert_array_equal(plain.evaluate_constraints(sample), [1, 1])
++    # Sampling (e.g. injections) respects the constraint.
++    draws = constrained.sample(2000)
++    m = constrained.source_frame.source_frame_masses(draws)
++    assert np.all(m["total_mass_source"] <= 100.0)
++
++
++@pytest.mark.parametrize(
++    "bad",
++    [
++        {"mass_source": {"maximum": 10.0}},
++        {"mass_1_source": 80.0},
++        {"mass_1_source": {"maximum": 10.0, "minimum": 20.0}},
++        {"mass_1_source": {"max": 10.0}},
++        {"mass_1_source": {"maximum": 10.0}, "z_max": -1.0},
++    ],
++)
++def test_invalid_settings(bad):
++    with pytest.raises(ValueError):
++        SourceFrameMassConstraints.from_settings(bad, max_distance=6000.0)
++
++
++@pytest.mark.parametrize("max_distance", [1000.0, 6000.0, 5.0e5, 3.0e6])
++def test_automatic_table_covers_prior(max_distance):
++    """The table reaches twice the prior maximum, including ET-scale priors far
++    beyond the old fixed z_max = 20 (~2.3e5 Mpc)."""
++    sf = SourceFrameMassConstraints.from_settings(CONSTRAINTS, max_distance=max_distance)
++    assert sf.grid_max_distance >= 2.0 * max_distance
++    # Smallest power of two: half the range would not suffice.
++    assert sf.z_max == 1.0 or sf.luminosity_distance(sf.z_max / 2) < 2.0 * max_distance
++    # Table stays accurate against astropy across the range.
++    from bilby.gw.cosmology import get_cosmology
++
++    z = np.array([0.001, 0.05, 0.4, 0.9]) * sf.z_max
++    exact = get_cosmology(None).luminosity_distance(z).to("Mpc").value
++    np.testing.assert_allclose(sf.luminosity_distance(z), exact, rtol=1e-4)
++    np.testing.assert_allclose(sf.redshift(exact), z, rtol=1e-4)
++
++
++def test_et_scale_prior_trains_and_evaluates():
++    """End to end with a distance prior beyond z = 20: thinning, truncated sampling
++    and the inference prior all work and agree on the redshift table."""
++    np.random.seed(2)
++    prior_str = (
++        "bilby.core.prior.Uniform(minimum=1.0e3, maximum=5.0e5, "
++        "name='luminosity_distance')"
++    )
++    settings = {
++        "extrinsic_prior": {"luminosity_distance": prior_str},
++        "source_frame_mass_constraints": {"total_mass_source": {"maximum": 20.0}},
++    }
++    wfd = _wfd(_intrinsic(2000, 7))
++    apply_source_frame_mass_constraints(wfd, settings)
++    transform = SampleExtrinsicParameters(
++        {"luminosity_distance": prior_str}, settings["source_frame_mass_constraints"]
++    )
++    params = {k: wfd.parameters[k].to_numpy() for k in wfd.parameters}
++    d = transform({"parameters": params})["extrinsic_parameters"]["luminosity_distance"]
++    assert d.max() > 2.3e5  # beyond the old table
++    prior = build_prior_with_defaults(
++        {
++            "chirp_mass": "bilby.core.prior.Uniform(minimum=20.0, maximum=80.0)",
++            "mass_ratio": "bilby.core.prior.Uniform(minimum=0.25, maximum=1.0)",
++            "luminosity_distance": prior_str,
++        },
++        settings["source_frame_mass_constraints"],
++    )
++    # Identical tables at train and inference time.
++    np.testing.assert_array_equal(prior.source_frame._z, transform.source_frame._z)
++    sample = {**params, "luminosity_distance": d.astype(np.float64)}
++    sample = {k: sample[k] for k in ("chirp_mass", "mass_ratio", "luminosity_distance")}
++    assert np.all(prior.evaluate_constraints(sample) == 1)
++
++
++def test_explicit_z_max_overrides_and_is_checked():
++    d_prior = BBHExtrinsicPriorDict({"luminosity_distance": DISTANCE_PRIOR})[
++        "luminosity_distance"
++    ]
++    sf = SourceFrameMassConstraints.from_settings(
++        {**CONSTRAINTS, "z_max": 50.0}, max_distance=d_prior.maximum
++    )
++    assert sf.z_max == 50.0 and sf.to_settings()["z_max"] == 50.0
++    too_small = SourceFrameMassConstraints.from_settings(
++        {**CONSTRAINTS, "z_max": 0.5}, max_distance=d_prior.maximum
++    )
++    with pytest.raises(ValueError, match="increase z_max"):
++        too_small.acceptance_probability(d_prior, _intrinsic(10, 0))
++
++
++def test_infinite_prior_needs_explicit_z_max():
++    with pytest.raises(ValueError, match="set z_max"):
++        SourceFrameMassConstraints.from_settings(CONSTRAINTS, max_distance=np.inf)
++    sf = SourceFrameMassConstraints.from_settings(
++        {**CONSTRAINTS, "z_max": 10.0}, max_distance=np.inf
++    )
++    assert sf.z_max == 10.0
++
++
++def test_samples_beyond_table_get_zero_prior_weight():
++    """Posterior samples leaking far outside the prior must not crash importance
++    sampling; they fail the constraint instead."""
++    prior = build_prior_with_defaults(
++        {
++            "chirp_mass": "bilby.core.prior.Uniform(minimum=20.0, maximum=80.0)",
++            "mass_ratio": "bilby.core.prior.Uniform(minimum=0.25, maximum=1.0)",
++            "luminosity_distance": DISTANCE_PRIOR,
++        },
++        CONSTRAINTS,
++    )
++    far = 10 * prior.source_frame.grid_max_distance
++    sample = {
++        "chirp_mass": np.array([30.0, 30.0]),
++        "mass_ratio": np.array([1.0, 1.0]),
++        "luminosity_distance": np.array([3000.0, far]),
++    }
++    np.testing.assert_array_equal(prior.evaluate_constraints(sample), [1, 0])
+-- 
+2.43.0
+
