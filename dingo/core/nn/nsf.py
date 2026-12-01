@@ -91,8 +91,10 @@ def create_base_transform(
     context_at_input : bool
         LayerNorm conditioner only: also concatenate the context to the input of
         DenseResidualNet's initial layer, as glasflow's ResidualNet (used for the
-        other norm options) always does. Default False: context enters only via the
-        per-block GLU gating, as in the published Dingo-T1 network.
+        other norm options) always does. If False, context enters only via the
+        per-block GLU gating, as in the published Dingo-T1 network. False is the
+        default for checkpoints saved without the key; new models get True from
+        autocomplete_model_kwargs unless the settings specify it.
     num_bins : int
         Number of bins for the spline.
     tail_bound : float

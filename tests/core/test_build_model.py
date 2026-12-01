@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import torch
 
+from dingo.core.nn.resnet import DenseResidualNet
 from dingo.core.posterior_models.build_model import (
     autocomplete_model_kwargs,
     build_model_from_kwargs,
@@ -272,3 +273,57 @@ def test_autocomplete_does_not_mutate_data_sample():
     autocomplete_model_kwargs(model_kwargs, data_sample)
     for original, ref in zip(data_sample, data_sample_ref):
         assert torch.equal(original, ref)
+
+
+# ---------------------------------------------------------------------------
+# context_at_input of a LayerNorm flow conditioner
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "base_transform_kwargs, expected",
+    [
+        ({"norm": "LayerNorm"}, {"norm": "LayerNorm", "context_at_input": True}),
+        (
+            {"norm": "LayerNorm", "context_at_input": False},
+            {"norm": "LayerNorm", "context_at_input": False},
+        ),
+        ({"norm": "BatchNorm"}, {"norm": "BatchNorm"}),
+    ],
+)
+def test_autocomplete_sets_context_at_input_of_layer_norm_flow(
+    base_transform_kwargs, expected
+):
+    """Set to True for a LayerNorm flow unless specified; other flows unchanged."""
+    model_kwargs = _make_resnet_model_kwargs()
+    model_kwargs["posterior_kwargs"]["base_transform_kwargs"] = base_transform_kwargs
+    autocomplete_model_kwargs(model_kwargs, _make_data_sample())
+    assert model_kwargs["posterior_kwargs"]["base_transform_kwargs"] == expected
+
+
+def test_layer_norm_flow_saved_without_context_at_input_loads_gates_only(tmp_path):
+    """A checkpoint without the key is rebuilt with the context in the GLU gates
+    only: the default for new models is not applied on loading."""
+    settings = _settings()
+    settings["train_settings"]["model"]["posterior_kwargs"].update(
+        context_dim=5,
+        base_transform_kwargs={**BASE_TRANSFORM_KWARGS, "norm": "LayerNorm"},
+    )
+    model_filename = str(tmp_path / "model.pt")
+    build_model_from_kwargs(settings=settings, device="cpu").save_model(
+        model_filename, save_training_info=False
+    )
+
+    model = build_model_from_kwargs(
+        filename=model_filename, device="cpu", load_training_info=False
+    )
+
+    posterior_kwargs = model.model_kwargs["posterior_kwargs"]
+    assert "context_at_input" not in posterior_kwargs["base_transform_kwargs"]
+    conditioners = [
+        m for m in model.network.modules() if isinstance(m, DenseResidualNet)
+    ]
+    # Each conditioner's input is the 1 or 2 of the 3 parameters it does not
+    # transform, without the 5 context dimensions.
+    assert len(conditioners) == posterior_kwargs["num_flow_steps"]
+    assert all(c.initial_layer.in_features in (1, 2) for c in conditioners)
