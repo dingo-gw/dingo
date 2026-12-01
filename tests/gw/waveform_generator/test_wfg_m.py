@@ -591,6 +591,61 @@ def test_one_call_route_leaves_changed_polarizations_alone(
             )
 
 
+@pytest.mark.parametrize("approximant", ["IMRPhenomXPHM"])
+def test_one_call_route_leaves_unstable_output_to_the_repeated_calls(
+    dft_wfg_pair, monkeypatch
+):
+    """Numerically unstable output from the one call sends every phase back to the
+    repeated calls, which regenerate it without multibanding where needed."""
+    wfg_dft, _ = dft_wfg_pair
+    p = DFT_PARAMETERS[0]
+    monkeypatch.delattr(LS, "SimInspiralFDMultiPhase", raising=False)
+    repeated = wfg_dft.generate_hplus_hcross_m(p)
+
+    def unstable(*args):
+        hp, hc, hp_rows, hc_rows = _multi_phase_by_repeated_sim_inspiral_fd(*args)
+        hp_rows.data[1, 1000] = 1.0
+        return hp, hc, hp_rows, hc_rows
+
+    monkeypatch.setattr(LS, "SimInspiralFDMultiPhase", unstable, raising=False)
+    pol_m = wfg_dft.generate_hplus_hcross_m(p)
+    for m in repeated:
+        for name in repeated[m]:
+            np.testing.assert_array_equal(pol_m[m][name], repeated[m][name])
+
+
+def test_one_call_route_is_not_used_on_an_mfd(monkeypatch):
+    """On a MultibandedFrequencyDomain the phase grid is evaluated at the MFD
+    frequencies with LS.SimInspiralChooseFDWaveformSequence, which
+    LS.SimInspiralFDMultiPhase does not replace."""
+
+    def multi_phase(*args):
+        raise AssertionError("LS.SimInspiralFDMultiPhase called on an MFD")
+
+    monkeypatch.setattr(LS, "SimInspiralFDMultiPhase", multi_phase, raising=False)
+    mfd = build_domain(
+        {
+            "type": "MultibandedFrequencyDomain",
+            "nodes": [20.0, 26.0, 34.0, 46.0, 62.0, 78.0, 1038.0],
+            "delta_f_initial": 0.0625,
+            "base_domain": {
+                "type": "UniformFrequencyDomain",
+                "f_min": 20.0,
+                "f_max": 1037.9375,
+                "delta_f": 0.0625,
+            },
+        }
+    )
+    wfg = WaveformGenerator(
+        approximant="IMRPhenomXPHM",
+        domain=mfd,
+        f_ref=10.0,
+        f_start=10.0,
+        spin_conversion_phase=0.0,
+    )
+    wfg.generate_hplus_hcross_m(DFT_PARAMETERS[0])
+
+
 @pytest.mark.skipif(
     not hasattr(LS, "SimInspiralFDMultiPhase"),
     reason="needs LALSimulation with XLALSimInspiralFDMultiPhase",

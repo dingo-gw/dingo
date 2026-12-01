@@ -328,15 +328,14 @@ class WaveformGenerator:
             return self._domain_transform(pol_m)
         return pol_m
 
-    def _multi_phase_fd_pols_by_repeated_calls(self, parameters, ell_max):
+    def _multi_phase_fd_pols(self, parameters, ell_max):
         """
         Evaluate the FD polarizations on the phase grid, one waveform call per point,
-        or a single LS.SimInspiralFDMultiPhase call where LALSimulation has it (see
+        or one LS.SimInspiralFDMultiPhase call for all points where that applies (see
         _multi_phase_fd_pols_in_one_call).
 
         Used for models whose polarization routine is cheaper than their
-        individual-mode routine but for which we do not share dynamics across phases
-        (e.g. IMRPhenomXPHM).
+        individual-mode routine (e.g. IMRPhenomXPHM).
 
         post-processing is switched off: self.transform is not part of the
         m-decomposition, and the domain transform belongs on the recovered
@@ -364,19 +363,15 @@ class WaveformGenerator:
 
     def _multi_phase_fd_pols_in_one_call(self, parameters, phases):
         """
-        The FD polarizations at several phases from one LS.SimInspiralFDMultiPhase
-        call, each post-processed as generate_FD_waveform post-processes an
-        LS.SimInspiralFD call. For IMRPhenomXPHM that function computes the
-        non-precessing modes and the Euler angles once for all phases, and agrees
-        with one LS.SimInspiralFD call per phase to round-off.
+        The FD polarizations at `phases` from one LS.SimInspiralFDMultiPhase call,
+        post-processed as generate_FD_waveform does for LS.SimInspiralFD. For
+        IMRPhenomXPHM it computes the modes and Euler angles once for all phases.
 
-        The LAL arguments differ between the phases only in phiRef, since the phase
-        that converts the spins is fixed (spin_conversion_phase). Returns None where
-        this does not apply: LALSimulation without the function, a target function
-        other than LS.SimInspiralFD, or a waveform flagged as numerically unstable,
-        which the repeated calls regenerate without multibanding. Also for a subclass
-        that changes generate_hplus_hcross or generate_FD_waveform (e.g. to apply a
-        lensing amplification), since the one call would bypass that.
+        Returns None, for one call per phase instead, where LALSimulation lacks the
+        function, the spins depend on the phase (spin_conversion_phase = None), the
+        target is not LS.SimInspiralFD, a subclass changes generate_hplus_hcross or
+        generate_FD_waveform, or the output is numerically unstable (the repeated
+        calls regenerate it without multibanding).
         """
         multi_phase = getattr(LS, "SimInspiralFDMultiPhase", None)
         if multi_phase is None or self.spin_conversion_phase is None:
@@ -1054,8 +1049,8 @@ class WaveformGenerator:
                 # of N phase offsets starting at the reference phase, then recover
                 # the m-components by inverting the grid with a DFT.
                 ell_max = self._get_ell_max()
-                hpc_fd_list, phi_c_offsets = (
-                    self._multi_phase_fd_pols_by_repeated_calls(parameters, ell_max)
+                hpc_fd_list, phi_c_offsets = self._multi_phase_fd_pols(
+                    parameters, ell_max
                 )
                 return self._pol_m_from_multi_phase(hpc_fd_list, phi_c_offsets, ell_max)
 
@@ -1104,8 +1099,8 @@ class WaveformGenerator:
                 # waveform. Generating on the base domain and decimating instead would
                 # differ from it by the decimation error.
                 ell_max = self._get_ell_max()
-                hpc_fd_list, phi_c_offsets = (
-                    self._multi_phase_fd_pols_by_repeated_calls(parameters, ell_max)
+                hpc_fd_list, phi_c_offsets = self._multi_phase_fd_pols(
+                    parameters, ell_max
                 )
                 return self._pol_m_from_multi_phase(hpc_fd_list, phi_c_offsets, ell_max)
 
