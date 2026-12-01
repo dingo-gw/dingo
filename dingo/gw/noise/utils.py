@@ -25,31 +25,31 @@ Some events are split up into multiple chunks such that there are multiple URLs 
 """
 URL_DIRECTORY = {
     "O1_L1": [
-        "https://www.gw-openscience.org/timeline/segments/O1/L1_BURST_CAT2/1126051217/1137254417/"
+        "https://gwosc.org/timeline/segments/O1/L1_BURST_CAT2/1126051217/1137254417/"
     ],
     "O1_H1": [
-        "https://www.gw-openscience.org/timeline/segments/O1/H1_BURST_CAT2/1126051217/1137254417/"
+        "https://gwosc.org/timeline/segments/O1/H1_BURST_CAT2/1126051217/1137254417/"
     ],
     "O2_L1": [
-        "https://www.gw-openscience.org/timeline/segments/O2_16KHZ_R1/L1_BURST_CAT2/1164556817/1187733618/"
+        "https://gwosc.org/timeline/segments/O2_16KHZ_R1/L1_BURST_CAT2/1164556817/1187733618/"
     ],
     "O2_H1": [
-        "https://www.gw-openscience.org/timeline/segments/O2_16KHZ_R1/H1_BURST_CAT2/1164556817/1187733618/"
+        "https://gwosc.org/timeline/segments/O2_16KHZ_R1/H1_BURST_CAT2/1164556817/1187733618/"
     ],
     "O2_V1": [
-        "https://www.gw-openscience.org/timeline/segments/O2_16KHZ_R1/V1_BURST_CAT2/1164556817/1187733618/"
+        "https://gwosc.org/timeline/segments/O2_16KHZ_R1/V1_BURST_CAT2/1164556817/1187733618/"
     ],
     "O3_L1": [
-        "https://www.gw-openscience.org/timeline/segments/O3a_16KHZ_R1/L1_BURST_CAT2/1238166018/1253977218/",
-        "https://www.gw-openscience.org/timeline/segments/O3b_16KHZ_R1/L1_BURST_CAT2/1256655618/1269363618/",
+        "https://gwosc.org/timeline/segments/O3a_16KHZ_R1/L1_BURST_CAT2/1238166018/1253977218/",
+        "https://gwosc.org/timeline/segments/O3b_16KHZ_R1/L1_BURST_CAT2/1256655618/1269363618/",
     ],
     "O3_H1": [
-        "https://www.gw-openscience.org/timeline/segments/O3a_16KHZ_R1/H1_BURST_CAT2/1238166018/1253977218/",
-        "https://www.gw-openscience.org/timeline/segments/O3b_16KHZ_R1/H1_BURST_CAT2/1256655618/1269363618/",
+        "https://gwosc.org/timeline/segments/O3a_16KHZ_R1/H1_BURST_CAT2/1238166018/1253977218/",
+        "https://gwosc.org/timeline/segments/O3b_16KHZ_R1/H1_BURST_CAT2/1256655618/1269363618/",
     ],
     "O3_V1": [
-        "https://www.gw-openscience.org/timeline/segments/O3a_16KHZ_R1/V1_BURST_CAT2/1238166018/1253977218/",
-        "https://www.gw-openscience.org/timeline/segments/O3b_16KHZ_R1/V1_BURST_CAT2/1256655618/1269363618/",
+        "https://gwosc.org/timeline/segments/O3a_16KHZ_R1/V1_BURST_CAT2/1238166018/1253977218/",
+        "https://gwosc.org/timeline/segments/O3b_16KHZ_R1/V1_BURST_CAT2/1256655618/1269363618/",
     ],
 }
 
@@ -109,6 +109,7 @@ def get_time_segments(settings):
         starts, stops, durations = [], [], []
         for url in urls:
             r = requests.get(url, allow_redirects=True)
+            r.raise_for_status()
             c = StringIO(r.content.decode("utf-8"))
             starts_seg, stops_seg, durations_seg = np.loadtxt(
                 c, dtype="int", unpack=True
