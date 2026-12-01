@@ -285,3 +285,32 @@ def test_samples_beyond_table_get_zero_prior_weight():
         "luminosity_distance": np.array([3000.0, far]),
     }
     np.testing.assert_array_equal(prior.evaluate_constraints(sample), [1, 0])
+
+
+def test_svd_construction_drops_constraint(monkeypatch):
+    """The embedding SVD fixes the distance, where a source-frame constraint cannot
+    hold, so it must be built without the constraint (and without touching the
+    caller's settings)."""
+    import torch.multiprocessing
+    from dingo.gw.training import train_builders
+
+    captured = {}
+
+    def fake_set_train_transforms(wfd, data_settings, *args, **kwargs):
+        captured.update(data_settings)
+        raise RuntimeError("stop after capturing the settings")
+
+    monkeypatch.setattr(train_builders, "set_train_transforms", fake_set_train_transforms)
+    strategy = torch.multiprocessing.get_sharing_strategy()
+    settings = {**DATA_SETTINGS, "extrinsic_prior": dict(DATA_SETTINGS["extrinsic_prior"])}
+    try:
+        with pytest.raises(RuntimeError, match="stop after"):
+            train_builders.build_svd_for_embedding_network(
+                None, settings, "unused", size=1, num_training_samples=1,
+                num_validation_samples=1,
+            )
+    finally:
+        torch.multiprocessing.set_sharing_strategy(strategy)
+    assert "source_frame_mass_constraints" not in captured
+    assert captured["extrinsic_prior"]["luminosity_distance"] == "100.0"
+    assert settings["source_frame_mass_constraints"] == CONSTRAINTS

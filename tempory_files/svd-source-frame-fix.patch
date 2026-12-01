@@ -1,0 +1,53 @@
+diff --git a/dingo/gw/training/train_builders.py b/dingo/gw/training/train_builders.py
+index 89ca8d5..1316db6 100644
+--- a/dingo/gw/training/train_builders.py
++++ b/dingo/gw/training/train_builders.py
+@@ -366,7 +366,11 @@ def build_svd_for_embedding_network(
+     torch.multiprocessing.set_sharing_strategy("file_system")
+ 
+     # Fix the luminosity distance to a standard value, just in order to generate the SVD.
++    # Source-frame mass constraints are dropped here: they cannot hold at a single fixed
++    # distance, and the basis only needs the waveform shapes, which the (already
++    # thinned) dataset provides. The distance only rescales the amplitude.
+     data_settings["extrinsic_prior"]["luminosity_distance"] = "100.0"
++    data_settings.pop("source_frame_mass_constraints", None)
+ 
+     # Build the dataset, but with certain transforms omitted. In particular, we want to
+     # build the SVD based on zero-noise waveforms. They should still be whitened, and
+diff --git a/tests/gw/test_source_frame_constraints.py b/tests/gw/test_source_frame_constraints.py
+index 788fccd..2fc0be9 100644
+--- a/tests/gw/test_source_frame_constraints.py
++++ b/tests/gw/test_source_frame_constraints.py
+@@ -285,3 +285,32 @@ def test_samples_beyond_table_get_zero_prior_weight():
+         "luminosity_distance": np.array([3000.0, far]),
+     }
+     np.testing.assert_array_equal(prior.evaluate_constraints(sample), [1, 0])
++
++
++def test_svd_construction_drops_constraint(monkeypatch):
++    """The embedding SVD fixes the distance, where a source-frame constraint cannot
++    hold, so it must be built without the constraint (and without touching the
++    caller's settings)."""
++    import torch.multiprocessing
++    from dingo.gw.training import train_builders
++
++    captured = {}
++
++    def fake_set_train_transforms(wfd, data_settings, *args, **kwargs):
++        captured.update(data_settings)
++        raise RuntimeError("stop after capturing the settings")
++
++    monkeypatch.setattr(train_builders, "set_train_transforms", fake_set_train_transforms)
++    strategy = torch.multiprocessing.get_sharing_strategy()
++    settings = {**DATA_SETTINGS, "extrinsic_prior": dict(DATA_SETTINGS["extrinsic_prior"])}
++    try:
++        with pytest.raises(RuntimeError, match="stop after"):
++            train_builders.build_svd_for_embedding_network(
++                None, settings, "unused", size=1, num_training_samples=1,
++                num_validation_samples=1,
++            )
++    finally:
++        torch.multiprocessing.set_sharing_strategy(strategy)
++    assert "source_frame_mass_constraints" not in captured
++    assert captured["extrinsic_prior"]["luminosity_distance"] == "100.0"
++    assert settings["source_frame_mass_constraints"] == CONSTRAINTS

@@ -31,7 +31,17 @@ def get_extrinsic_prior_dict(extrinsic_prior):
     """Build dict for extrinsic prior by starting with
     default_extrinsic_dict, and overwriting every element for which
     extrinsic_prior is not default.
-    TODO: Move to dingo.gw.prior.py?"""
+    TODO: Move to dingo.gw.prior.py?
+
+    Raises if source_frame_mass_constraints is nested here: bilby would keep it as a
+    plain dict and silently ignore it, so the constraint would never be applied."""
+    if "source_frame_mass_constraints" in extrinsic_prior:
+        raise ValueError(
+            "source_frame_mass_constraints is nested under extrinsic_prior, where it "
+            "has no effect (bilby ignores it). Move it one level up, directly under "
+            "the data section of the train settings. A model whose metadata has it "
+            "here was trained on the unconstrained prior and must be retrained."
+        )
     extrinsic_prior_dict = default_extrinsic_dict.copy()
     for k, v in extrinsic_prior.items():
         if not isinstance(v, str) or v.lower() != "default":

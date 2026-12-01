@@ -366,7 +366,11 @@ def build_svd_for_embedding_network(
     torch.multiprocessing.set_sharing_strategy("file_system")
 
     # Fix the luminosity distance to a standard value, just in order to generate the SVD.
+    # Source-frame mass constraints are dropped here: they cannot hold at a single fixed
+    # distance, and the basis only needs the waveform shapes, which the (already
+    # thinned) dataset provides. The distance only rescales the amplitude.
     data_settings["extrinsic_prior"]["luminosity_distance"] = "100.0"
+    data_settings.pop("source_frame_mass_constraints", None)
 
     # Build the dataset, but with certain transforms omitted. In particular, we want to
     # build the SVD based on zero-noise waveforms. They should still be whitened, and

@@ -17,9 +17,13 @@ data:
     geocent_time: bilby.core.prior.Uniform(minimum=-0.10, maximum=0.10, name='geocent_time')
     psi: default
     luminosity_distance: bilby.gw.prior.UniformComovingVolume(minimum=500.0, maximum=120_000.0, name='luminosity_distance')
-    source_frame_mass_constraints:
-      chirp_mass_source: 
-        maximum: 250.0
+  source_frame_mass_constraints:  # data-level key, NOT inside extrinsic_prior
+    chirp_mass_source:
+      maximum: 250.0
+    mass_1_source:
+      maximum: 600.0
+    mass_2_source:
+      maximum: 250.0
   ref_time: 1126259462.391
   inference_parameters:
   - chirp_mass
@@ -47,9 +51,9 @@ model:
   posterior_model_type: normalizing_flow
   # kwargs for neural spline flow
   posterior_kwargs:
-    num_flow_steps: 30
+    num_flow_steps: 15
     base_transform_kwargs:
-      hidden_dim: 1024
+      hidden_dim: 256
       num_transform_blocks: 5
       activation: elu
       dropout_probability: 0.0
@@ -58,12 +62,10 @@ model:
       base_transform_type: rq-coupling
   # kwargs for embedding net
   embedding_kwargs:
-    output_dim: 128
-    hidden_dims: [1024, 1024, 1024, 1024, 1024, 1024,
-                  1024, 1024, 1024, 1024, 1024, 1024,
-                  512, 512, 512, 512, 512, 512,
-                  256, 256, 256, 256, 256, 256,
-                  128, 128, 128, 128, 128, 128 ]
+    output_dim: 256
+    hidden_dims: [1024, 1024, 1024, 
+                  512, 512, 512, 512, 
+                  256, 256, 256, 256 ]
     activation: elu
     dropout: 0.0
     batch_norm: True
@@ -74,7 +76,7 @@ model:
 
 training:
   stage_0:
-    epochs: 100
+    epochs: 50
     #asd_dataset_path: /scratch/fs201368/tp41139/ASD/asds_ET_10km_2026a_HF_T8_f6_256.hdf5  # this should just contain a single fiducial ASD per detector for pretraining
     asd_dataset_path: /scratch/tpausch/ASD/asds_ET_10km_2026a_HF_T8_f6_256.hdf5 # this should just contain a single fiducial ASD per detector for pretraining
     freeze_rb_layer: True

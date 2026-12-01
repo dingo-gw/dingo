@@ -94,6 +94,17 @@ def test_get_extrinsic_prior_dict_expands_default_and_keeps_override():
     assert out["luminosity_distance"] == override
 
 
+def test_get_extrinsic_prior_dict_rejects_nested_source_frame_constraints():
+    """A misplaced source_frame_mass_constraints would be silently ignored by bilby."""
+    with pytest.raises(ValueError, match="source_frame_mass_constraints"):
+        get_extrinsic_prior_dict(
+            {
+                "luminosity_distance": "default",
+                "source_frame_mass_constraints": {"chirp_mass_source": {"maximum": 1.0}},
+            }
+        )
+
+
 # ---------------------------------------------------------------------------
 # get_standardization_dict
 # ---------------------------------------------------------------------------
