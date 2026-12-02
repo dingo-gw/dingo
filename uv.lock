@@ -791,7 +791,7 @@ requires-dist = [
     { name = "black", marker = "extra == 'dev'" },
     { name = "configargparse", specifier = "<1.10" },
     { name = "corner" },
-    { name = "glasflow" },
+    { name = "glasflow", specifier = ">=0.5.0" },
     { name = "gwpy" },
     { name = "h5py" },
     { name = "htcondor", marker = "sys_platform == 'linux' and extra == 'dev'" },
@@ -1031,15 +1031,15 @@ wheels = [
 
 [[package]]
 name = "glasflow"
-version = "0.4.1"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "torch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/6d/3b6c3468c2b1c306dc30d848652ef295e772a6f37d624573b726eca904d7/glasflow-0.4.1.tar.gz", hash = "sha256:e97eaf549743bc4ca6d05434f89ea93102f429f56322a490fca3888c44522c3d", size = 64176, upload-time = "2024-10-10T16:55:45.93Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/14/cfe910b14b9d74e78bb47a59ea1c91ee52bdfa854fb07e0f0d25b6b81b3f/glasflow-0.5.0.tar.gz", hash = "sha256:64b6794bc2a481338d50b539ac01a2befd0785e3f7f30683a5e9a6584c26065d", size = 84642, upload-time = "2026-11-02T20:29:26.27Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/09/8d/11398cd06b2b2d8f7e5e34deff766bb8d93b869c88a29fb75a9c961d480a/glasflow-0.4.1-py3-none-any.whl", hash = "sha256:5579bcb53753e5f35f99398f82260947940bd5849565d64436164984158f5245", size = 76605, upload-time = "2024-10-10T16:55:44.539Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/4d/dad2fd2b787d6ffa93a762f11f74fe8a80b336e458d47d3dec1a72f2feb0/glasflow-0.5.0-py3-none-any.whl", hash = "sha256:f60d6e54a51e407fb4d5dbc8b1676d080766fde41319ecfc3b6db1d1497fb2e7", size = 77306, upload-time = "2026-11-02T20:29:25.085Z" },
 ]
 
 [[package]]
