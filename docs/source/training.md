@@ -83,6 +83,7 @@ training:
     batch_size: 512          # Total effective batch size across all GPUs.
 #   gradient_updates_per_optimizer_step: 1
 #   automatic_mixed_precision: False
+#   gradient_clip_norm: null  # .inf only reports the gradient norms
 
   stage_1:
     epochs: 150
@@ -97,6 +98,7 @@ training:
     batch_size: 512
 #   gradient_updates_per_optimizer_step: 1
 #   automatic_mixed_precision: False
+#   gradient_clip_norm: null  # .inf only reports the gradient norms
 
 # Local settings that have no impact on the final trained network.
 local:
@@ -161,6 +163,9 @@ gradient_updates_per_optimizer_step
 
 automatic_mixed_precision
 : (Optional, default `False`) Enable automatic mixed precision (AMP) training. With AMP, the forward pass runs in FP16, while optimizer state and parameter updates remain in FP32. This can roughly halve GPU memory usage and increase throughput on GPUs with Tensor Core hardware (e.g. NVIDIA A100, V100). Requires PyTorch >= 2.0 and a CUDA device.
+
+gradient_clip_norm
+: (Optional, default none) Before each optimizer step, rescale the gradients so that their total L2 norm over all parameters is at most this value (`torch.nn.utils.clip_grad_norm_`). This guards against sudden loss spikes from occasional very large gradients. At the end of each epoch the median and maximum pre-clipping norms and the number of clipped steps are printed; set it to `.inf` to print these without clipping, e.g. to choose a threshold.
 
 ```{important}
 The stage-training framework allows for separate pre-training and fine-tuning stages. We found that having a pre-training stage where we freeze certain network weights and fix the noise ASD improves overall training results.

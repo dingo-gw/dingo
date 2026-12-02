@@ -1,4 +1,5 @@
-"""Tests for automatic mixed precision (AMP) and gradient accumulation."""
+"""Tests for automatic mixed precision (AMP), gradient accumulation and gradient
+clipping in train_epoch."""
 
 import types
 
@@ -118,6 +119,58 @@ class TestTrainEpochWithoutAmp:
             automatic_mixed_precision=False,
         )
         assert n_iter == 1
+
+
+class TestGradientClipping:
+    @staticmethod
+    def _update_norm(device="cpu", **kwargs):
+        """Norm of the parameter change from one SGD step (lr 0.01) on 8 samples.
+        The unclipped gradient norm is > 1 (the bias gradient alone is 1)."""
+        torch.manual_seed(0)
+        pm = _make_mock_pm(device=device)
+        before = torch.cat(
+            [p.detach().flatten().clone() for p in pm.network.parameters()]
+        )
+        train_epoch(pm, _make_dataloader(n_samples=8, batch_size=8), **kwargs)
+        after = torch.cat([p.detach().flatten() for p in pm.network.parameters()])
+        return float((after - before).norm())
+
+    def test_clipping_limits_update(self):
+        assert self._update_norm(gradient_clip_norm=0.5) == pytest.approx(
+            0.01 * 0.5, rel=1e-4
+        )
+
+    def test_infinite_norm_only_monitors(self):
+        unclipped = self._update_norm()
+        assert unclipped > 0.01
+        assert self._update_norm(gradient_clip_norm=float("inf")) == unclipped
+
+    def test_non_finite_gradients_are_reported(self, capsys):
+        """A step with non-finite gradients (as AMP skips them) must not break the
+        epoch summary."""
+        pm = _make_mock_pm()
+        pm.loss = lambda theta: pm.network(theta).mean() * float("nan")
+        train_epoch(
+            pm, _make_dataloader(n_samples=8, batch_size=8), gradient_clip_norm=1.0
+        )
+        assert (
+            "no finite values; clipped 0/1 steps, 1 non-finite"
+            in capsys.readouterr().out
+        )
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+    def test_clipping_with_amp_uses_unscaled_gradients(self):
+        # Small initial loss scale: with the default (2**16) the scaled fp16 bias
+        # gradient overflows, and GradScaler skips the step.
+        from torch.amp import GradScaler
+
+        norm = self._update_norm(
+            device="cuda",
+            automatic_mixed_precision=True,
+            gradient_clip_norm=0.5,
+            scaler=GradScaler("cuda", init_scale=2.0**10),
+        )
+        assert norm == pytest.approx(0.01 * 0.5, rel=1e-3)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
