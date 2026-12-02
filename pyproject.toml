@@ -11,12 +11,11 @@ authors = [
 description = "Deep inference for gravitational-wave observations"
 license = {text = "MIT"}
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.14"
 dynamic = ["version"]
 
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -27,8 +26,8 @@ classifiers = [
 dependencies = [
     "astropy",
     "bilby",
-    "bilby_pipe",
-    "configargparse",
+    "bilby_pipe>=1.10.1",
+    "configargparse<1.10",  # 1.10 breaks the INI parser of bilby_pipe <= 1.10.4
     "corner",
     "glasflow",
     "gwpy",
