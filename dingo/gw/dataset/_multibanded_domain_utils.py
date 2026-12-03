@@ -3,6 +3,7 @@
 from copy import deepcopy
 from typing import Dict
 
+import lal
 import numpy as np
 
 from dingo.gw.prior import build_prior_with_defaults
@@ -12,9 +13,9 @@ from dingo.gw.transforms import factor_fiducial_waveform
 def build_extreme_prior(settings: dict):
     """Build a BBH prior with extreme parameter values to stress-test multibanding.
 
-    Fixes ``chirp_mass`` to its minimum prior value and ``geocent_time`` to 0.12 s
-    (the typical prior boundary plus the Earth-radius light-crossing time). All other
-    parameters are sampled from the distributions specified in ``settings``.
+    Fixes ``chirp_mass`` to its minimum prior value. All other parameters are sampled
+    from the distributions specified in ``settings``. The extreme time shifts are
+    applied to the waveforms by :func:`time_shift_polarizations`.
 
     Parameters
     ----------
@@ -24,11 +25,10 @@ def build_extreme_prior(settings: dict):
     Returns
     -------
     BBHPriorDict
-        Prior with extreme fixed values for ``chirp_mass`` and ``geocent_time``.
+        Prior with ``chirp_mass`` fixed at its minimum.
     """
     nominal_prior = build_prior_with_defaults(settings["intrinsic_prior"])
     extreme_settings = deepcopy(settings["intrinsic_prior"])
-    extreme_settings["geocent_time"] = 0.12
     # Pin the chirp mass to (essentially) its minimum -- the longest, hardest-to-decimate
     # signal. A bare scalar would become a bilby DeltaFunction, which breaks the
     # *constrained* sampling required by the mass_1/mass_2 Constraint priors (it raises
@@ -67,17 +67,47 @@ def print_mismatch_stats(mismatches: np.ndarray, num_samples: int) -> None:
 
 
 def time_shift_polarizations(
-    polarizations: Dict[str, np.ndarray], domain, parameters
+    polarizations: Dict[str, np.ndarray],
+    domain,
+    geocent_time_min: float,
+    geocent_time_max: float,
 ) -> Dict[str, np.ndarray]:
-    """Time-shift the waveforms (one row per sample) by ``parameters["geocent_time"]``.
+    """Time-shift the waveforms (one row per sample) to the ends of the time prior.
 
-    The waveform generator ignores ``geocent_time`` (the merger is at t = 0), so the
-    boundary value of :func:`build_extreme_prior` has to be applied here. On a
-    multibanded domain this is the shift of the training path (ProjectOntoDetectors):
-    the band-centre phase, times the bin-average factor if the domain has
-    ``bin_averaged_time_shifts``.
+    The waveform generator places the merger at t = 0; training shifts it to the
+    arrival time at each detector. The largest shifts are the ends of the
+    ``geocent_time`` prior, each extended by the light travel time from the geocenter
+    to a detector (at most the Earth's radius / c = 21 ms). A signal's own phase slope
+    adds to the shift at one end and cancels against it at the other, so both ends
+    must be represented: rows alternate in pairs, rows 0 and 1 at the upper end, rows
+    2 and 3 at the lower end, and so on. (Pairs, because the chirp-mass offset of
+    :func:`heterodyne_polarizations` alternates by single rows.)
+
+    On a multibanded domain this is the shift of the training path
+    (ProjectOntoDetectors): the band-centre phase, times the bin-average factor if
+    the domain has ``bin_averaged_time_shifts``.
+
+    Parameters
+    ----------
+    polarizations : Dict[str, np.ndarray]
+        Waveforms on ``domain``, shape ``(num_samples, len(domain()))`` per key.
+    domain
+        Frequency domain of the waveforms.
+    geocent_time_min, geocent_time_max : float
+        Bounds of the ``geocent_time`` prior used in training, in seconds.
+
+    Returns
+    -------
+    Dict[str, np.ndarray]
+        Time-shifted waveforms.
     """
-    dt = parameters["geocent_time"].to_numpy(dtype=float)
+    num_samples = len(next(iter(polarizations.values())))
+    earth_crossing_time = lal.REARTH_SI / lal.C_SI
+    dt = np.where(
+        np.arange(num_samples) // 2 % 2 == 0,
+        geocent_time_max + earth_crossing_time,
+        geocent_time_min - earth_crossing_time,
+    )
     shifted = {k: domain.time_translate_data(v, dt) for k, v in polarizations.items()}
     if getattr(domain, "bin_averaged_time_shifts", False):
         factor = domain.time_shift_bin_average(dt)

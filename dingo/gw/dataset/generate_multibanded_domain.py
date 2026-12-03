@@ -3,7 +3,7 @@ Generate a MultibandedFrequencyDomain (MFD) settings file from a uniform frequen
 (UFD) settings file by automatically tuning a decimation threshold to meet a target median
 waveform mismatch.
 
-The core idea is to use an extreme prior (minimum chirp mass, boundary geocent_time) to
+The core idea is to use extreme waveforms (minimum chirp mass, ends of the time prior) to
 stress-test the decimation, generate waveforms once, then binary-search over the whitened
 waveform difference threshold until the desired mismatch level is reached.
 
@@ -382,6 +382,8 @@ def _generate_whitened_waveforms(
     num_samples: int,
     num_processes: int = 1,
     chirp_mass_proxy_offset: float = 0.0,
+    geocent_time_min: float = -0.1,
+    geocent_time_max: float = 0.1,
 ) -> Tuple[
     UniformFrequencyDomain,
     pd.DataFrame,
@@ -413,6 +415,10 @@ def _generate_whitened_waveforms(
         For a dataset with `phase_heterodyning`, the waveforms are heterodyned at
         their chirp mass plus or minus this offset, see
         :func:`~dingo.gw.dataset._multibanded_domain_utils.heterodyne_polarizations`.
+    geocent_time_min, geocent_time_max : float
+        Bounds of the ``geocent_time`` prior used in training. The waveforms are
+        shifted to its two ends, see
+        :func:`~dingo.gw.dataset._multibanded_domain_utils.time_shift_polarizations`.
 
     Returns
     -------
@@ -455,7 +461,9 @@ def _generate_whitened_waveforms(
     )
 
     # Both are pointwise, so the 1x waveforms are a subsample of the 2x ones.
-    polarizations_2x = time_shift_polarizations(polarizations_2x, ufd_2x, parameters)
+    polarizations_2x = time_shift_polarizations(
+        polarizations_2x, ufd_2x, geocent_time_min, geocent_time_max
+    )
     polarizations_2x = heterodyne_polarizations(
         polarizations_2x, ufd_2x, parameters, settings, chirp_mass_proxy_offset
     )
@@ -640,11 +648,14 @@ def generate_multibanded_domain_settings(
     token_size: Optional[int] = None,
     difference_over_full_window: bool = False,
     chirp_mass_proxy_offset: float = 0.0,
+    geocent_time_min: float = -0.1,
+    geocent_time_max: float = 0.1,
 ) -> str:
     """Generate a MultibandedFrequencyDomain settings file targeting a given median mismatch.
 
     Loads a uniform frequency domain (UFD) settings file, generates waveforms once using
-    an extreme prior (minimum chirp mass, boundary geocent time), then searches over the
+    an extreme prior (minimum chirp mass) and shifts them to both ends of the time prior,
+    then searches over the
     whitened waveform difference threshold until the MFD achieves the desired median
     mismatch. The resulting MFD settings are saved next to the input file, and mismatch
     statistics are printed to stdout.
@@ -700,6 +711,11 @@ def generate_multibanded_domain_settings(
         alternating by row: set it to the half-width of the training kernel
         (`chirp_prior_conditioning`), the worst case for the residual oscillation. The mismatch
         target then applies to the worse of the two sides. Default: 0.
+    geocent_time_min, geocent_time_max : float
+        Bounds of the ``geocent_time`` prior used in training, in seconds. The bands are
+        determined from waveforms shifted to either end (plus the light travel time to
+        a detector), alternating by pairs of rows, and the mismatch target applies to
+        the worse end. Default: -0.1, 0.1.
 
     Returns
     -------
@@ -743,7 +759,14 @@ def generate_multibanded_domain_settings(
         data_whitened_2x,
         asd,
     ) = _generate_whitened_waveforms(
-        settings, prior, asd_file, num_samples, num_processes, chirp_mass_proxy_offset
+        settings,
+        prior,
+        asd_file,
+        num_samples,
+        num_processes,
+        chirp_mass_proxy_offset,
+        geocent_time_min,
+        geocent_time_max,
     )
 
     two_sided = chirp_mass_proxy_offset != 0 and "phase_heterodyning" in settings.get(
@@ -782,13 +805,13 @@ def generate_multibanded_domain_settings(
             min_mfd_bins_per_band=min_mfd_bins_per_band,
         )
         mis = _compute_mismatches(polarizations, ufd, m, asd)
-        if two_sided:
-            # Rows alternate between the two sides of the kernel (even rows +, odd
-            # rows -), and the target must hold on the worse side, not on the mixture.
-            per_pol = mis.reshape(len(polarizations), -1)
-            med = max(np.median(per_pol[:, ::2]), np.median(per_pol[:, 1::2]))
-        else:
-            med = np.median(mis)
+        # Rows alternate between the two ends of the time prior (in pairs) and, with
+        # a chirp-mass offset, between the two sides of the kernel (by single rows).
+        # The target must hold in the worst of these cases, not on the mixture.
+        per_pol = mis.reshape(-1, num_samples)
+        rows = np.arange(num_samples)
+        case = rows % 4 if two_sided else rows // 2 % 2
+        med = max(np.median(per_pol[:, case == c]) for c in np.unique(case))
         return m, mis, float(med)
 
     def _log(label: str, t: float, med: float, m: MultibandedFrequencyDomain) -> None:
@@ -988,6 +1011,22 @@ def parse_args():
         "waveforms at their chirp mass plus or minus this offset (solar masses), "
         "the half-width of the training kernel.",
     )
+    parser.add_argument(
+        "--geocent_time_min",
+        "--geocent-time-min",
+        type=float,
+        default=-0.1,
+        help="Lower bound of the geocent_time prior used in training (s).",
+    )
+    parser.add_argument(
+        "--geocent_time_max",
+        "--geocent-time-max",
+        type=float,
+        default=0.1,
+        help="Upper bound of the geocent_time prior used in training (s). The "
+        "waveforms are shifted to both ends of the prior, plus the light travel time "
+        "to a detector.",
+    )
     return parser.parse_args()
 
 
@@ -1002,6 +1041,8 @@ def main() -> None:
         token_size=args.token_size,
         difference_over_full_window=args.difference_over_full_window,
         chirp_mass_proxy_offset=args.chirp_mass_proxy_offset,
+        geocent_time_min=args.geocent_time_min,
+        geocent_time_max=args.geocent_time_max,
     )
 
 
