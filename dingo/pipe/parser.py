@@ -1561,8 +1561,7 @@ def create_parser(top_level=True, usage=None):
         "preparation (chirp-mass heterodyning), and all pinned values are "
         "recorded with the samples. A model whose prior is truncated at a context "
         "parameter takes its natural logarithm, e.g. "
-        "{log_luminosity_distance_max: 7.6} for a bound of 2000 Mpc. If not given, "
-        "it is set from the luminosity_distance maximum in prior-dict-updates.",
+        "{log_luminosity_distance_max: 7.6} for a bound of 2000 Mpc.",
     )
     sampler_parser.add(
         "--chirp-mass-scan",

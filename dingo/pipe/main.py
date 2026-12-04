@@ -38,7 +38,6 @@ from ..gw.frequency_updates import (
 )
 from ..gw.injection import Injection
 from ..gw.noise.asd_dataset import ASDDataset
-from ..gw.prior import insert_named_maxima
 
 logger.name = "dingo_pipe"
 
@@ -73,39 +72,9 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
 
     domain = build_domain_from_model_metadata(model_metadata, base=True)
 
-    # A model whose distance prior is truncated at a context parameter X is conditioned
-    # on log_X. Unless pinned, X is the maximum of the luminosity_distance prior in
-    # prior-dict-updates, so that the network and the importance-sampling target share
-    # one bound. The pin is written to the complete INI file, which all jobs read.
-    pins = convert_string_to_dict(args.fixed_context_parameters or "{}")
-    _, bounds = insert_named_maxima(
-        model_metadata["train_settings"]["data"]["extrinsic_prior"]
-    )
-    updates = {
-        k.replace("-", "_"): v
-        for k, v in convert_prior_string_input(args.prior_dict_updates or "{}").items()
-    }
-    if "luminosity_distance" in bounds and "luminosity_distance" in updates:
-        log_x = f"log_{bounds['luminosity_distance']}"
-        d_max = PriorDict({"luminosity_distance": updates["luminosity_distance"]})[
-            "luminosity_distance"
-        ].maximum
-        if log_x not in pins:
-            pins[log_x] = float(np.log(d_max))
-            args.fixed_context_parameters = dict_to_string(pins)
-            logger.info(
-                f"Pinning {log_x} = {pins[log_x]} at the luminosity_distance maximum "
-                f"{d_max} of prior-dict-updates."
-            )
-        elif np.log(d_max) > float(pins[log_x]):
-            raise ValueError(
-                f"The luminosity_distance maximum {d_max} of prior-dict-updates exceeds "
-                f"the pinned bound {np.exp(float(pins[log_x])):.6g} (from {log_x}): "
-                f"the network would not cover the prior."
-            )
-
     # The prior of the analysis, at the pinned context parameters. A prior truncated
     # at a context parameter raises here if the pin is missing or out of range.
+    pins = convert_string_to_dict(args.fixed_context_parameters or "{}")
     prior = Injection.from_posterior_model_metadata(model_metadata, pins).prior
     geocent_time_prior = prior["geocent_time"]
     deltaT = geocent_time_prior.maximum - geocent_time_prior.minimum
