@@ -2,7 +2,6 @@
 import configparser
 import glob
 import importlib
-import math
 import os
 import re
 import subprocess
@@ -272,6 +271,18 @@ class Dingo(Pipeline):
         net_duration = round(1 / net_meta["dataset_settings"]["domain"]["base_domain"]["delta_f"])
         net_ifos = net_meta["train_settings"]["data"]["detectors"]
 
+        # A network whose distance prior is truncated at a context parameter is run with
+        # that bound pinned at the production's maximum distance (dingo_pipe takes it
+        # from prior-dict-updates), which must not exceed the largest trained bound.
+        _, bounds = insert_named_maxima(
+            net_meta["train_settings"]["data"]["extrinsic_prior"]
+        )
+        if "luminosity_distance" in bounds and (
+            prod_meta["priors"]["luminosity distance"]["maximum"]
+            > self._net_max_luminosity_distance(net_meta)
+        ):
+            return False
+
         if (
             net_duration == duration
             and sorted(net_ifos) == sorted(ifos)
@@ -356,18 +367,7 @@ class Dingo(Pipeline):
         meta["networks"] = {"model": "", "model init": ""}
 
         compatible_networks = self._filter_compatible_networks(meta)
-        networks = self._select_preferred_network(meta, compatible_networks)
-        net_meta = next(m for n, m in compatible_networks if n is networks)
-        # A network whose distance prior is truncated at a context parameter is run with
-        # that bound pinned at the maximum of the production's distance prior.
-        _, bounds = insert_named_maxima(
-            net_meta["train_settings"]["data"]["extrinsic_prior"]
-        )
-        if "luminosity_distance" in bounds:
-            d_max = meta["priors"]["luminosity distance"]["maximum"]
-            pin = f"log_{bounds['luminosity_distance']}: {math.log(d_max)}"
-            networks = {**networks, "fixed context parameters": "{" + pin + "}"}
-        meta["networks"] = networks
+        meta["networks"] = self._select_preferred_network(meta, compatible_networks)
 
         # Update the ledger
         if not dryrun:
