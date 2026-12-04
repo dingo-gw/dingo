@@ -7,17 +7,31 @@ from .utils import get_batch_size_of_input_sample
 
 class SampleExtrinsicParameters(object):
     """
-    Sample extrinsic parameters and add them to sample in a separate dictionary.
+    Sample extrinsic parameters and add them to sample in a separate dictionary. A
+    context parameter log_X of a sampled parameter X is added as ln X.
     """
 
-    def __init__(self, extrinsic_prior_dict):
+    def __init__(self, extrinsic_prior_dict, context_parameters=()):
         self.extrinsic_prior_dict = extrinsic_prior_dict
         self.prior = BBHExtrinsicPriorDict(extrinsic_prior_dict)
+        self.log_parameters = [
+            p
+            for p in context_parameters
+            if p.startswith("log_") and p[4:] in self.prior
+        ]
+        # A parameter drawn below a parameter X is learned conditional on X.
+        for x in self.prior.bounds.values():
+            if f"log_{x}" not in self.log_parameters:
+                raise ValueError(
+                    f"A prior is truncated at {x}: add log_{x} to context_parameters."
+                )
 
     def __call__(self, input_sample):
         sample = input_sample.copy()
         batched, batch_size = get_batch_size_of_input_sample(input_sample)
         extrinsic_parameters = self.prior.sample(batch_size if batched else None)
+        for p in self.log_parameters:
+            extrinsic_parameters[p] = np.log(extrinsic_parameters[p[4:]])
         extrinsic_parameters = {
             k: v.astype(np.float32) if batched else float(v)
             for k, v in extrinsic_parameters.items()

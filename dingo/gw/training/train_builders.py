@@ -122,6 +122,13 @@ def set_train_transforms(
     assert wfd.domain == asd_dataset.domain
     domain = wfd.domain
 
+    if "distance_prior_conditioning" in data_settings:
+        raise ValueError(
+            "The distance_prior_conditioning block is no longer read. Give "
+            "luminosity_distance_max a prior in extrinsic_prior, name it as the maximum "
+            "of the luminosity_distance prior, and list log_luminosity_distance_max in "
+            "context_parameters."
+        )
     extrinsic_prior_dict = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
     if data_settings["inference_parameters"] == "default":
         data_settings["inference_parameters"] = default_inference_parameters
@@ -129,10 +136,10 @@ def set_train_transforms(
     ref_time = data_settings["ref_time"]
 
     # Build transforms.
-    transforms = [
-        SampleExtrinsicParameters(extrinsic_prior_dict),
-        GetDetectorTimes(ifo_list, ref_time),
-    ]
+    sample_extrinsic_parameters = SampleExtrinsicParameters(
+        extrinsic_prior_dict, data_settings.get("context_parameters") or []
+    )
+    transforms = [sample_extrinsic_parameters, GetDetectorTimes(ifo_list, ref_time)]
 
     extra_context_parameters = []
     if "gnpe_time_shifts" in data_settings:
@@ -164,6 +171,12 @@ def set_train_transforms(
     for p in extra_context_parameters:
         if p not in data_settings["context_parameters"]:
             data_settings["context_parameters"].append(p)
+    if "gnpe_time_shifts" in data_settings and sample_extrinsic_parameters.prior.bounds:
+        raise NotImplementedError(
+            "A prior truncated at a context parameter is not supported with "
+            "gnpe_time_shifts: GNPE inference builds the context parameters from the "
+            "proxies only."
+        )
     if "tokenization" in data_settings and "gnpe_time_shifts" in data_settings:
         raise NotImplementedError(
             "Tokenization with gnpe_time_shifts is not supported: GNPE inference does "

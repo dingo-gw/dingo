@@ -2,6 +2,7 @@
 import configparser
 import glob
 import importlib
+import math
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ from asimov.pipeline import (
     PESummaryPipeline,
 )
 
+from dingo.gw.prior import insert_named_maxima
 from dingo.gw.result import Result
 
 
@@ -253,8 +255,12 @@ class Dingo(Pipeline):
 
     @staticmethod
     def _net_max_luminosity_distance(metadata):
-        prior = metadata["train_settings"]["data"]["extrinsic_prior"]["luminosity_distance"]
-        match = re.findall(r"maximum=[\d]+", prior)
+        # A prior that names a parameter as its maximum reaches up to the largest value
+        # of that parameter.
+        priors, _ = insert_named_maxima(
+            metadata["train_settings"]["data"]["extrinsic_prior"]
+        )
+        match = re.findall(r"maximum=[\d]+", priors["luminosity_distance"])
         assert match
         return int(match[0].split("=")[-1])
 
@@ -350,7 +356,18 @@ class Dingo(Pipeline):
         meta["networks"] = {"model": "", "model init": ""}
 
         compatible_networks = self._filter_compatible_networks(meta)
-        meta["networks"] = self._select_preferred_network(meta, compatible_networks)
+        networks = self._select_preferred_network(meta, compatible_networks)
+        net_meta = next(m for n, m in compatible_networks if n is networks)
+        # A network whose distance prior is truncated at a context parameter is run with
+        # that bound pinned at the maximum of the production's distance prior.
+        _, bounds = insert_named_maxima(
+            net_meta["train_settings"]["data"]["extrinsic_prior"]
+        )
+        if "luminosity_distance" in bounds:
+            d_max = meta["priors"]["luminosity distance"]["maximum"]
+            pin = f"log_{bounds['luminosity_distance']}: {math.log(d_max)}"
+            networks = {**networks, "fixed context parameters": "{" + pin + "}"}
+        meta["networks"] = networks
 
         # Update the ledger
         if not dryrun:

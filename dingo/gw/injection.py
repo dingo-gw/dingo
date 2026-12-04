@@ -396,7 +396,7 @@ class Injection(GWSignal):
         self.prior = prior
 
     @classmethod
-    def from_posterior_model_metadata(cls, metadata):
+    def from_posterior_model_metadata(cls, metadata, fixed_context_parameters=None):
         """
         Instantiate an Injection based on a posterior model. The prior, waveform
         settings, etc., will all be consistent with what the model was trained with.
@@ -405,10 +405,14 @@ class Injection(GWSignal):
         ----------
         metadata : dict
             Dict which you can get via PosteriorModel.metadata
+        fixed_context_parameters : dict, optional
+            Pinned context parameters of the analysis, for a model whose prior
+            depends on them (see `get_extrinsic_prior_dict`).
         """
         intrinsic_prior = metadata["dataset_settings"]["intrinsic_prior"]
         extrinsic_prior = get_extrinsic_prior_dict(
-            metadata["train_settings"]["data"]["extrinsic_prior"]
+            metadata["train_settings"]["data"]["extrinsic_prior"],
+            fixed_context_parameters or {},
         )
         prior = build_prior_with_defaults({**intrinsic_prior, **extrinsic_prior})
 

@@ -132,7 +132,7 @@ def chirp_mass_scan(
 
     grid = chirp_mass_scan_grid(metadata, overlap_factor)
 
-    context = GWSamplerContext.from_model(model, event_data, event_metadata)
+    context = GWSamplerContext.from_model(model, event_data, event_metadata, pins)
     # The same chain as `from_model` builds, rooted here in the grid table.
     tail_steps = single_network_steps(model, context.prior)
     # Sweep the grid in blocks: a fixed table roots the chain and the flow draws
