@@ -393,6 +393,18 @@ class BasePosteriorModel(ABC):
                 # load optimizer and scheduler state dict
                 if "optimizer_state_dict" in d:
                     self.optimizer.load_state_dict(d["optimizer_state_dict"])
+                    # map_location=device has put the per-parameter step counters on
+                    # the device, and load_state_dict leaves them there. Move them back
+                    # to the CPU, where a new optimizer keeps them unless it is fused or
+                    # capturable: e.g. Adam reads each step counter with .item() in
+                    # every step, which on the GPU is one device sync per parameter.
+                    for group in self.optimizer.param_groups:
+                        if group.get("fused") or group.get("capturable"):
+                            continue
+                        for p in group["params"]:
+                            state = self.optimizer.state.get(p, {})
+                            if torch.is_tensor(state.get("step")):
+                                state["step"] = state["step"].cpu()
                 if "scheduler_state_dict" in d:
                     self.scheduler.load_state_dict(d["scheduler_state_dict"])
             else:
