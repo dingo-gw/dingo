@@ -317,28 +317,44 @@ def test_from_model_refuses_a_distance_prior_conditioning_block():
 
 
 class _StubComposer:
-    """Returns fixed samples at a bound of 1000 Mpc."""
+    """Returns fixed samples at a bound of d_max."""
 
-    def __init__(self, luminosity_distance):
+    def __init__(self, luminosity_distance, d_max=1000.0):
         self.luminosity_distance = torch.tensor(luminosity_distance)
+        self.d_max = d_max
 
     def sample(self, num_samples, context, batch_size):
         n = len(self.luminosity_distance)
         return {
             "luminosity_distance": self.luminosity_distance,
-            "log_luminosity_distance_max": torch.full((n,), np.log(1000.0)),
+            "log_luminosity_distance_max": torch.full((n,), np.log(self.d_max)),
         }
 
 
+class _StubContext:
+    model_metadata = _METADATA
+
+
 def test_run_sampler_warns_when_samples_pile_up_at_bound():
-    sampler = GWComposedSampler(_StubComposer(np.linspace(500.0, 999.0, 100)), None)
+    composer = _StubComposer(np.linspace(500.0, 999.0, 100))
+    sampler = GWComposedSampler(composer, _StubContext())
     with pytest.warns(UserWarning, match="truncated"):
         sampler.run_sampler(100)
 
 
-def test_run_sampler_is_quiet_below_bound(recwarn):
-    sampler = GWComposedSampler(_StubComposer(np.linspace(100.0, 800.0, 100)), None)
-    samples = sampler.run_sampler(100)
+@pytest.mark.parametrize(
+    "luminosity_distance, d_max",
+    [
+        (np.linspace(100.0, 800.0, 100), 1000.0),
+        # At the largest trained bound there is nothing to raise.
+        (np.linspace(10000.0, 19990.0, 100), 20000.0),
+    ],
+)
+def test_run_sampler_is_quiet_below_bound_and_at_the_largest(
+    recwarn, luminosity_distance, d_max
+):
+    composer = _StubComposer(luminosity_distance, d_max)
+    samples = GWComposedSampler(composer, _StubContext()).run_sampler(100)
     assert isinstance(samples, pd.DataFrame)
     assert not [w for w in recwarn if "truncated" in str(w.message)]
 

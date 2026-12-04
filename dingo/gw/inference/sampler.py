@@ -8,7 +8,7 @@ from typing import Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
-from bilby.core.prior import DeltaFunction
+from bilby.core.prior import DeltaFunction, PriorDict
 from dingo.core.inference.composer import ChainComposer, ComposedSampler, GibbsBlock
 from dingo.core.inference.steps import (
     DeltaFactor,
@@ -373,16 +373,21 @@ class GWComposedSampler(ComposedSampler):
         samples pile up at the pinned bound: the posterior then has mass beyond it,
         which importance sampling cannot recover, so the bound should be raised. (A
         bound far above the posterior is not flagged; its cost shows only in the
-        sample efficiency.)
+        sample efficiency.) At the largest trained bound there is nothing to raise,
+        and no warning is given.
         """
         samples = super().run_sampler(num_samples, batch_size)
         if "log_luminosity_distance_max" in samples:
-            d_max = np.exp(samples["log_luminosity_distance_max"])
+            d_max = np.exp(samples["log_luminosity_distance_max"].iloc[0])
+            data_settings = self.context.model_metadata["train_settings"]["data"]
+            largest = PriorDict(
+                {"x": data_settings["extrinsic_prior"]["luminosity_distance_max"]}
+            )["x"].maximum
             fraction = np.mean(samples["luminosity_distance"] > 0.9 * d_max)
-            if fraction > 0.01:
+            if fraction > 0.01 and not np.isclose(d_max, largest):
                 warnings.warn(
                     f"{100 * fraction:.1f}% of the luminosity_distance samples lie "
-                    f"within 10% of luminosity_distance_max = {d_max.iloc[0]:.6g}: "
+                    f"within 10% of luminosity_distance_max = {d_max:.6g}: "
                     f"the posterior is likely truncated; raise the bound."
                 )
         return samples
