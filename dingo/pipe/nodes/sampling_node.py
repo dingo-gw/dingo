@@ -51,7 +51,11 @@ class SamplingNode(AnalysisNode):
                 str(self.inputs.complete_ini_file),
             ]
             if self.inputs.osg:
-                sites = self.inputs.gpu_desired_sites
+                sites = (
+                    self.inputs.gpu_desired_sites
+                    if self.device == "cuda"
+                    else self.inputs.cpu_desired_sites
+                )
                 if sites is not None:
                     self.extra_lines.append(f'MY.DESIRED_Sites = "{sites}"')
                 self.requirements.append("IS_GLIDEIN=?=True")
@@ -75,6 +79,15 @@ class SamplingNode(AnalysisNode):
 
         if self.inputs.simple_submission:
             _strip_unwanted_submission_keys(self.job)
+
+    @property
+    def environment(self):
+        env = super().environment.copy()
+        if self.device == "cpu":
+            # Match CPU inference threads to the scheduler allocation.
+            env["OMP_NUM_THREADS"] = str(self.request_cpus)
+            env["MKL_NUM_THREADS"] = str(self.request_cpus)
+        return env
 
     @property
     def executable(self):
