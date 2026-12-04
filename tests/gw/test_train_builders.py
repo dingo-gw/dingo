@@ -16,13 +16,17 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from bilby.core.utils import random as bilby_random
 
 from dingo.core.posterior_models.build_model import (
     autocomplete_model_kwargs,
     build_model_from_kwargs,
 )
 from dingo.gw.dataset.waveform_dataset import WaveformDataset
-from dingo.gw.training.train_builders import set_train_transforms
+from dingo.gw.training.train_builders import (
+    build_svd_for_embedding_network,
+    set_train_transforms,
+)
 
 DETECTORS = ["V1", "H1"]
 DOMAIN = {
@@ -309,41 +313,111 @@ def test_tokenization_with_cropping_is_refused(tmp_path):
         )
 
 
-def test_distance_prior_conditioning(tmp_path):
-    """The network conditions on log_luminosity_distance_max, and luminosity_distance
-    is standardized on the conditioned training distribution (the transform redraws
-    it below the sampled bound), not on its base prior."""
-    np.random.seed(0)
-    wfd = _toy_waveform_dataset(num_samples=200)
+def _distance_bound_settings():
+    """Data settings of a network conditioned on the upper bound of its distance prior."""
     data_settings = {"waveform_dataset_path": None, **copy.deepcopy(DATA_SETTINGS)}
+    data_settings["extrinsic_prior"][
+        "luminosity_distance_max"
+    ] = "bilby.core.prior.LogUniform(minimum=50.0, maximum=5000.0)"
     data_settings["extrinsic_prior"]["luminosity_distance"] = (
-        "bilby.gw.prior.UniformComovingVolume(minimum=10.0, maximum=5000.0, "
-        "name='luminosity_distance')"
+        "dingo.gw.prior.WithLogUniformFraction(base=bilby.gw.prior."
+        "UniformComovingVolume(minimum=10.0, maximum=luminosity_distance_max, "
+        "name='luminosity_distance'), log_uniform_fraction=0.1)"
     )
     data_settings["inference_parameters"] = ["chirp_mass", "luminosity_distance"]
-    data_settings["distance_prior_conditioning"] = {
-        "luminosity_distance_max": "bilby.core.prior.LogUniform(minimum=50.0, "
-        "maximum=5000.0)"
-    }
+    data_settings["context_parameters"] = ["log_luminosity_distance_max"]
+    return data_settings
+
+
+def test_distance_bound_conditioning(tmp_path):
+    """The extrinsic prior draws the bound and then the distance below it. The network
+    conditions on the bound's logarithm, and both are standardized on the joint draw."""
+    bilby_random.seed(0)
+    wfd = _toy_waveform_dataset(num_samples=200)
+    data_settings = _distance_bound_settings()
+    extrinsic_prior = copy.deepcopy(data_settings["extrinsic_prior"])
     set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "asds.hdf5"))
 
+    assert data_settings["extrinsic_prior"] == extrinsic_prior
     assert data_settings["context_parameters"] == ["log_luminosity_distance_max"]
-    *_, context = wfd[0]
-    assert context.shape == (1,)
-    # The base UCV mean is ~3.4 Gpc; the conditioned marginal mean is ~0.8 Gpc.
-    assert data_settings["standardization"]["mean"]["luminosity_distance"] < 2000.0
+    mean, std = (data_settings["standardization"][k] for k in ("mean", "std"))
+    # The mean of the distance prior on its widest support is about 3.4 Gpc.
+    assert mean["luminosity_distance"] < 2000.0
+    # The logarithm of a log-uniform bound is uniform on [ln 50, ln 5000].
+    assert np.isclose(
+        mean["log_luminosity_distance_max"], np.log(50 * 5000) / 2, atol=0.3
+    )
+    assert np.isclose(
+        std["log_luminosity_distance_max"], np.log(100) / 12**0.5, atol=0.2
+    )
 
-    data_settings["distance_prior_conditioning"]["log_uniform_fractoin"] = 0.1
-    with pytest.raises(ValueError, match="log_uniform_fractoin"):
-        set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "a.hdf5"))
-    del data_settings["distance_prior_conditioning"]["log_uniform_fractoin"]
+    rows = [wfd[i] for i in range(len(wfd))]
+    theta = np.array([row[0] for row in rows])
+    context = np.array([row[-1] for row in rows])
+    assert context.shape == (200, 1)
+    bound = np.exp(
+        context[:, 0] * std["log_luminosity_distance_max"]
+        + mean["log_luminosity_distance_max"]
+    )
+    distance = theta[:, 1] * std["luminosity_distance"] + mean["luminosity_distance"]
+    assert bound.min() > 49.0 and bound.max() < 5010.0
+    assert np.all(distance <= bound * (1 + 1e-4))
+
+
+def test_distance_bound_requires_its_context_parameter(tmp_path):
+    data_settings = _distance_bound_settings()
+    del data_settings["context_parameters"]
+    with pytest.raises(ValueError, match="add log_luminosity_distance_max"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_distance_prior_conditioning_block_is_refused(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["distance_prior_conditioning"] = {"log_uniform_fraction": 0.1}
+    with pytest.raises(ValueError, match="distance_prior_conditioning"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_distance_bound_with_gnpe_is_refused(tmp_path):
+    data_settings = _distance_bound_settings()
+    del data_settings["tokenization"]
     data_settings["gnpe_time_shifts"] = {
         "kernel": "bilby.core.prior.Uniform(minimum=-0.001, maximum=0.001)",
         "exact_equiv": True,
     }
-    del data_settings["tokenization"]
     with pytest.raises(NotImplementedError, match="gnpe_time_shifts"):
-        set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "b.hdf5"))
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_svd_builder_with_distance_bound(tmp_path):
+    """The SVD is built at a fixed distance, which the bound then does not truncate.
+    The caller's settings are unchanged."""
+    data_settings = _distance_bound_settings()
+    del data_settings["tokenization"]
+    before = copy.deepcopy(data_settings)
+    V_list = build_svd_for_embedding_network(
+        _toy_waveform_dataset(num_samples=64),
+        data_settings,
+        _toy_asd_file(tmp_path / "asds.hdf5"),
+        size=8,
+        num_training_samples=48,
+        num_validation_samples=16,
+        batch_size=16,
+    )
+    assert [V.shape[1] for V in V_list] == [8, 8]
+    assert data_settings == before
 
 
 def test_chirp_prior_conditioning_training_transforms(tmp_path):

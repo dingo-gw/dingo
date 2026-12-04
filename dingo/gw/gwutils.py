@@ -5,10 +5,11 @@ from copy import deepcopy
 from scipy.signal.windows import tukey
 from scipy.interpolate import interp1d
 
+from bilby.core.prior import PriorDict
 from bilby.gw.detector import PowerSpectralDensity
 
 from dingo.gw.prior import default_extrinsic_dict
-from dingo.gw.prior import BBHExtrinsicPriorDict
+from dingo.gw.prior import BBHExtrinsicPriorDict, insert_named_maxima
 
 
 def get_window(window_kwargs):
@@ -27,16 +28,43 @@ def get_window(window_kwargs):
         raise NotImplementedError(f"Unknown window type {type}.")
 
 
-def get_extrinsic_prior_dict(extrinsic_prior):
+def get_extrinsic_prior_dict(extrinsic_prior, fixed_context_parameters=None):
     """Build dict for extrinsic prior by starting with
     default_extrinsic_dict, and overwriting every element for which
     extrinsic_prior is not default.
+
+    A prior may name another parameter X as its maximum (see
+    `dingo.gw.prior.insert_named_maxima`). Training draws X, and an analysis pins it
+    through the context parameter log_X. For training, leave `fixed_context_parameters`
+    as None, which keeps the name. For an analysis, pass its pinned context parameters,
+    or an empty dict if there are none: the pinned exp(log_X) then replaces the name,
+    and X is no longer a parameter.
     TODO: Move to dingo.gw.prior.py?"""
     extrinsic_prior_dict = default_extrinsic_dict.copy()
     for k, v in extrinsic_prior.items():
         if not isinstance(v, str) or v.lower() != "default":
             extrinsic_prior_dict[k] = v
-    return extrinsic_prior_dict
+    if fixed_context_parameters is None:
+        return extrinsic_prior_dict
+
+    values = {}
+    for x in insert_named_maxima(extrinsic_prior_dict)[1].values():
+        if f"log_{x}" not in fixed_context_parameters:
+            raise ValueError(
+                f"A prior is truncated at {x}: pin log_{x} in the fixed context "
+                "parameters."
+            )
+        log_x = float(fixed_context_parameters[f"log_{x}"])
+        x_prior = PriorDict({x: extrinsic_prior_dict[x]})[x]
+        # Compared in log space, so that a bound pinned at np.log(minimum) passes.
+        if not np.log(x_prior.minimum) <= log_x <= np.log(x_prior.maximum):
+            raise ValueError(
+                f"The pinned {x} = {np.exp(log_x):.6g} (from log_{x}) is outside the "
+                f"trained range [{x_prior.minimum}, {x_prior.maximum}]."
+            )
+        values[x] = np.exp(log_x)
+    extrinsic_prior_dict, _ = insert_named_maxima(extrinsic_prior_dict, values)
+    return {k: v for k, v in extrinsic_prior_dict.items() if k not in values}
 
 
 def get_mismatch(a, b, domain, asd_file=None):
@@ -74,11 +102,7 @@ def get_mismatch(a, b, domain, asd_file=None):
 
 
 def get_standardization_dict(
-    extrinsic_prior_dict,
-    wfd,
-    selected_parameters,
-    transform=None,
-    estimate_from_transform=(),
+    extrinsic_prior_dict, wfd, selected_parameters, transform=None
 ):
     """
     Calculates the mean and standard deviation of parameters. This is needed for
@@ -94,10 +118,6 @@ def get_standardization_dict(
         Operator that will generate samples for parameters contained in
         selected_parameters that are not contained in the intrinsic or extrinsic prior.
         (E.g., H1_time, L1_time_proxy)
-    estimate_from_transform : Sequence[str]
-        Parameters estimated from samples of transform even though they have an
-        extrinsic prior, because the transform redraws them (e.g., luminosity_distance
-        with distance prior conditioning).
 
     Returns
     -------
@@ -130,9 +150,7 @@ def get_standardization_dict(
 
     # For all remaining parameters that require standardization, we use the transform
     # to sample these and estimate the mean and standard deviation numerically.
-    additional_parameters = [
-        p for p in selected_parameters if p not in mean or p in estimate_from_transform
-    ]
+    additional_parameters = [p for p in selected_parameters if p not in mean]
     if additional_parameters:
         num_samples = min(100_000, len(wfd.parameters))
         samples = {p: np.empty(num_samples) for p in additional_parameters}

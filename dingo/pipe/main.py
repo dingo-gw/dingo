@@ -72,7 +72,10 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
 
     domain = build_domain_from_model_metadata(model_metadata, base=True)
 
-    prior = Injection.from_posterior_model_metadata(model_metadata).prior
+    # The prior of the analysis, at the pinned context parameters. A prior truncated
+    # at a context parameter raises here if the pin is missing or out of range.
+    pins = convert_string_to_dict(args.fixed_context_parameters or "{}")
+    prior = Injection.from_posterior_model_metadata(model_metadata, pins).prior
     geocent_time_prior = prior["geocent_time"]
     deltaT = geocent_time_prior.maximum - geocent_time_prior.minimum
 

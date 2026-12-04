@@ -1,24 +1,37 @@
 import numpy as np
 import torch
 import pandas as pd
-from bilby.core.prior import PriorDict
 from dingo.gw.prior import BBHExtrinsicPriorDict
 from .utils import get_batch_size_of_input_sample
 
 
 class SampleExtrinsicParameters(object):
     """
-    Sample extrinsic parameters and add them to sample in a separate dictionary.
+    Sample extrinsic parameters and add them to sample in a separate dictionary. A
+    context parameter log_X of a sampled parameter X is added as ln X.
     """
 
-    def __init__(self, extrinsic_prior_dict):
+    def __init__(self, extrinsic_prior_dict, context_parameters=()):
         self.extrinsic_prior_dict = extrinsic_prior_dict
         self.prior = BBHExtrinsicPriorDict(extrinsic_prior_dict)
+        self.log_parameters = [
+            p
+            for p in context_parameters
+            if p.startswith("log_") and p[4:] in self.prior
+        ]
+        # A parameter drawn below a parameter X is learned conditional on X.
+        for x in self.prior.bounds.values():
+            if f"log_{x}" not in self.log_parameters:
+                raise ValueError(
+                    f"A prior is truncated at {x}: add log_{x} to context_parameters."
+                )
 
     def __call__(self, input_sample):
         sample = input_sample.copy()
         batched, batch_size = get_batch_size_of_input_sample(input_sample)
         extrinsic_parameters = self.prior.sample(batch_size if batched else None)
+        for p in self.log_parameters:
+            extrinsic_parameters[p] = np.log(extrinsic_parameters[p[4:]])
         extrinsic_parameters = {
             k: v.astype(np.float32) if batched else float(v)
             for k, v in extrinsic_parameters.items()
@@ -29,82 +42,6 @@ class SampleExtrinsicParameters(object):
     @property
     def reproduction_dict(self):
         return {"extrinsic_prior_dict": self.extrinsic_prior_dict}
-
-
-class DistancePriorConditioning(object):
-    """
-    Prior conditioning on the upper bound of the luminosity-distance prior. For each
-    sample, draw luminosity_distance_max from a hyperprior, then redraw
-    luminosity_distance from the base (extrinsic) prior truncated to
-    [minimum, luminosity_distance_max], by inverse transform sampling. The network
-    conditions on log_luminosity_distance_max, so that an event can be analyzed with
-    the base prior truncated at any bound in the range of the hyperprior, while the
-    hyperprior controls how much training goes to small distances.
-
-    With probability log_uniform_fraction, luminosity_distance is instead drawn
-    log-uniformly over the same range. This places more training samples at distances
-    small compared to the bound; the network then learns the posterior under the
-    corresponding mixture prior, which importance sampling against the base prior
-    corrects.
-    """
-
-    context_parameters = ["log_luminosity_distance_max"]
-
-    def __init__(self, base_prior, hyperprior, log_uniform_fraction: float = 0.0):
-        """
-        Parameters
-        ----------
-        base_prior : str or bilby.core.prior.Prior
-            The luminosity_distance prior, e.g. UniformComovingVolume.
-        hyperprior : str or bilby.core.prior.Prior
-            Prior for luminosity_distance_max, e.g. LogUniform. Its maximum must equal
-            that of the base prior, and its minimum must exceed that of the base prior.
-        log_uniform_fraction : float
-            Fraction of samples with log-uniformly drawn luminosity_distance.
-        """
-        priors = PriorDict(
-            {"luminosity_distance": base_prior, "luminosity_distance_max": hyperprior}
-        )
-        self.base_prior = priors["luminosity_distance"]
-        self.hyperprior = priors["luminosity_distance_max"]
-        self.log_uniform_fraction = log_uniform_fraction
-        if not np.isclose(self.hyperprior.maximum, self.base_prior.maximum):
-            raise ValueError(
-                f"The luminosity_distance_max hyperprior maximum "
-                f"({self.hyperprior.maximum}) must equal the luminosity_distance prior "
-                f"maximum ({self.base_prior.maximum})."
-            )
-        if not self.hyperprior.minimum > self.base_prior.minimum:
-            raise ValueError(
-                f"The luminosity_distance_max hyperprior minimum "
-                f"({self.hyperprior.minimum}) must exceed the luminosity_distance prior "
-                f"minimum ({self.base_prior.minimum})."
-            )
-        if not 0 <= log_uniform_fraction <= 1:
-            raise ValueError(
-                f"log_uniform_fraction must be in [0, 1], got {log_uniform_fraction}."
-            )
-
-    def __call__(self, input_sample):
-        sample = input_sample.copy()
-        extrinsic_parameters = sample["extrinsic_parameters"].copy()
-        batched = isinstance(extrinsic_parameters["luminosity_distance"], np.ndarray)
-        size = len(extrinsic_parameters["luminosity_distance"]) if batched else None
-        d_max = self.hyperprior.sample(size)
-        d_min = self.base_prior.minimum
-        u = np.random.uniform(size=size)
-        d = np.where(
-            np.random.uniform(size=size) < self.log_uniform_fraction,
-            d_min * (d_max / d_min) ** u,
-            self.base_prior.rescale(u * self.base_prior.cdf(d_max)),
-        )
-        for k, v in [
-            ("luminosity_distance", d),
-            ("log_luminosity_distance_max", np.log(d_max)),
-        ]:
-            extrinsic_parameters[k] = v.astype(np.float32) if batched else float(v)
-        sample["extrinsic_parameters"] = extrinsic_parameters
-        return sample
 
 
 class SelectStandardizeRepackageParameters(object):

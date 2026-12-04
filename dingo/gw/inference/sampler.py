@@ -8,7 +8,7 @@ from typing import Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
-from bilby.core.prior import DeltaFunction, PriorDict
+from bilby.core.prior import DeltaFunction
 from dingo.core.inference.composer import ChainComposer, ComposedSampler, GibbsBlock
 from dingo.core.inference.steps import (
     DeltaFactor,
@@ -216,9 +216,9 @@ class GWComposedSampler(ComposedSampler):
         fixed_context_parameters : dict, optional
             Pinned values for the model's `context_parameters`, e.g.
             `{"chirp_mass_proxy": 1.1975, "ra": 3.446, "dec": -0.408}`. A model
-            with distance prior conditioning takes `log_luminosity_distance_max`,
-            the logarithm of the upper bound (in Mpc) of the luminosity-distance
-            prior the network assumes.
+            whose luminosity-distance prior is truncated at a context parameter
+            takes `log_luminosity_distance_max`, the logarithm of the upper bound
+            (in Mpc) of the prior the network assumes.
 
         Returns
         -------
@@ -228,12 +228,21 @@ class GWComposedSampler(ComposedSampler):
         ------
         ValueError
             For a time-GNPE model, when the pinned keys do not match the
-            model's `context_parameters`, or when a pinned luminosity-distance
-            bound is outside the trained range.
+            model's `context_parameters`, or when a pinned bound of a prior is
+            outside the trained range.
         """
-        context = GWSamplerContext.from_model(model, event_data, event_metadata)
+        context = GWSamplerContext.from_model(
+            model, event_data, event_metadata, fixed_context_parameters
+        )
         data_settings = model.base_metadata["train_settings"]["data"]
         context_parameters = data_settings.get("context_parameters") or []
+        if "distance_prior_conditioning" in data_settings:
+            raise ValueError(
+                "The model's settings have a distance_prior_conditioning block, which "
+                "is no longer read. Give luminosity_distance_max a prior in "
+                "extrinsic_prior and name it as the maximum of the luminosity_distance "
+                "prior."
+            )
         if data_settings.get("gnpe_time_shifts"):
             raise ValueError(
                 "This is a time-GNPE main model (its data are time-shifted by the "
@@ -246,26 +255,6 @@ class GWComposedSampler(ComposedSampler):
                 f"fixed_context_parameters with exactly these keys, got "
                 f"{sorted(fixed_context_parameters or {})}."
             )
-        if "distance_prior_conditioning" in data_settings:
-            hyperprior = PriorDict(
-                {
-                    "luminosity_distance_max": data_settings[
-                        "distance_prior_conditioning"
-                    ]["luminosity_distance_max"]
-                }
-            )["luminosity_distance_max"]
-            log_d_max = fixed_context_parameters["log_luminosity_distance_max"]
-            # Compared in log space, so that a bound pinned at np.log(minimum) passes.
-            if (
-                not np.log(hyperprior.minimum)
-                <= log_d_max
-                <= np.log(hyperprior.maximum)
-            ):
-                raise ValueError(
-                    f"The pinned luminosity_distance_max {np.exp(log_d_max):.6g} (from "
-                    f"log_luminosity_distance_max) is outside the trained range "
-                    f"[{hyperprior.minimum}, {hyperprior.maximum}]."
-                )
         steps = single_network_steps(model, context.prior)
         if context_parameters:
             steps = [DeltaFactor(fixed_context_parameters)] + steps
@@ -379,11 +368,12 @@ class GWComposedSampler(ComposedSampler):
     def run_sampler(
         self, num_samples: Union[int, Sequence[int]], batch_size: Optional[int] = None
     ) -> pd.DataFrame:
-        """Draw samples (see `ComposedSampler.run_sampler`). For a model with distance
-        prior conditioning, warn if the luminosity_distance samples pile up at the
-        pinned bound: the posterior then has mass beyond it, which importance
-        sampling cannot recover, so the bound should be raised. (A bound far above
-        the posterior is not flagged; its cost shows only in the sample efficiency.)
+        """Draw samples (see `ComposedSampler.run_sampler`). For a model conditioned
+        on the bound of its luminosity-distance prior, warn if the luminosity_distance
+        samples pile up at the pinned bound: the posterior then has mass beyond it,
+        which importance sampling cannot recover, so the bound should be raised. (A
+        bound far above the posterior is not flagged; its cost shows only in the
+        sample efficiency.)
         """
         samples = super().run_sampler(num_samples, batch_size)
         if "log_luminosity_distance_max" in samples:

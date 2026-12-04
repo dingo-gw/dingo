@@ -17,7 +17,6 @@ from dingo.gw.SVD import SVDBasis
 from dingo.gw.transforms import (
     AddWhiteNoiseComplex,
     CropMaskStrainRandom,
-    DistancePriorConditioning,
     GetDetectorTimes,
     ChirpPriorConditioning,
     chirp_prior_conditioning_settings,
@@ -84,9 +83,8 @@ def set_train_transforms(
     The transform takes waveform polarizations, samples random extrinsic parameters,
     projects to detectors, adds noise, and formats the data for input to the neural
     network. It also implements optional GNPE detector time shifts
-    (`gnpe_time_shifts`), prior conditioning on the chirp mass
-    (`chirp_prior_conditioning`, DINGO-BNS), and prior conditioning on the upper bound
-    of the luminosity-distance prior (`distance_prior_conditioning`).
+    (`gnpe_time_shifts`) and prior conditioning on the chirp mass
+    (`chirp_prior_conditioning`, DINGO-BNS).
 
     Note that the WaveformDataset is modified in-place, so this function returns nothing.
 
@@ -124,6 +122,13 @@ def set_train_transforms(
     assert wfd.domain == asd_dataset.domain
     domain = wfd.domain
 
+    if "distance_prior_conditioning" in data_settings:
+        raise ValueError(
+            "The distance_prior_conditioning block is no longer read. Give "
+            "luminosity_distance_max a prior in extrinsic_prior, name it as the maximum "
+            "of the luminosity_distance prior, and list log_luminosity_distance_max in "
+            "context_parameters."
+        )
     extrinsic_prior_dict = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
     if data_settings["inference_parameters"] == "default":
         data_settings["inference_parameters"] = default_inference_parameters
@@ -131,10 +136,10 @@ def set_train_transforms(
     ref_time = data_settings["ref_time"]
 
     # Build transforms.
-    transforms = [
-        SampleExtrinsicParameters(extrinsic_prior_dict),
-        GetDetectorTimes(ifo_list, ref_time),
-    ]
+    sample_extrinsic_parameters = SampleExtrinsicParameters(
+        extrinsic_prior_dict, data_settings.get("context_parameters") or []
+    )
+    transforms = [sample_extrinsic_parameters, GetDetectorTimes(ifo_list, ref_time)]
 
     extra_context_parameters = []
     if "gnpe_time_shifts" in data_settings:
@@ -157,31 +162,6 @@ def set_train_transforms(
             ChirpPriorConditioning(d["kernel"], domain, d.get("order", 0))
         )
         extra_context_parameters += transforms[-1].context_parameters
-    distance_conditioning = data_settings.get("distance_prior_conditioning")
-    if distance_conditioning is not None:
-        unknown = set(distance_conditioning) - {
-            "luminosity_distance_max",
-            "log_uniform_fraction",
-        }
-        if unknown:
-            raise ValueError(
-                f"Unknown distance_prior_conditioning settings: {sorted(unknown)}."
-            )
-        if "gnpe_time_shifts" in data_settings:
-            raise NotImplementedError(
-                "distance_prior_conditioning with gnpe_time_shifts is not supported: "
-                "GNPE inference builds the context parameters from the proxies only."
-            )
-        # Truncate the luminosity_distance prior at a sampled upper bound, on whose
-        # logarithm the network conditions.
-        transforms.append(
-            DistancePriorConditioning(
-                extrinsic_prior_dict["luminosity_distance"],
-                distance_conditioning["luminosity_distance_max"],
-                distance_conditioning.get("log_uniform_fraction", 0.0),
-            )
-        )
-        extra_context_parameters += transforms[-1].context_parameters
 
     # Add the GNPE context to context_parameters the first time the transforms are
     # constructed. We do not want to overwrite the ordering of the parameters in
@@ -191,6 +171,12 @@ def set_train_transforms(
     for p in extra_context_parameters:
         if p not in data_settings["context_parameters"]:
             data_settings["context_parameters"].append(p)
+    if "gnpe_time_shifts" in data_settings and sample_extrinsic_parameters.prior.bounds:
+        raise NotImplementedError(
+            "A prior truncated at a context parameter is not supported with "
+            "gnpe_time_shifts: GNPE inference builds the context parameters from the "
+            "proxies only."
+        )
     if "tokenization" in data_settings and "gnpe_time_shifts" in data_settings:
         raise NotImplementedError(
             "Tokenization with gnpe_time_shifts is not supported: GNPE inference does "
@@ -221,10 +207,6 @@ def set_train_transforms(
             wfd,
             data_settings["inference_parameters"] + data_settings["context_parameters"],
             torchvision.transforms.Compose(transforms),
-            # The distance prior conditioning redraws luminosity_distance.
-            estimate_from_transform=(
-                ["luminosity_distance"] if distance_conditioning is not None else []
-            ),
         )
         data_settings["standardization"] = standardization_dict
 
@@ -349,7 +331,6 @@ def build_svd_for_embedding_network(
 
     # Fix the luminosity distance to a standard value, just in order to generate the SVD.
     data_settings["extrinsic_prior"]["luminosity_distance"] = "100.0"
-    data_settings.pop("distance_prior_conditioning", None)
 
     # Build the dataset, but with certain transforms omitted. In particular, we want to
     # build the SVD based on zero-noise waveforms. They should still be whitened, and

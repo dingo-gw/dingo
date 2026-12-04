@@ -1,11 +1,13 @@
 from copy import deepcopy
+import re
 
 from bilby.gw.prior import BBHPriorDict
 from bilby.gw.conversion import (
     fill_from_fixed_priors,
     convert_to_lal_binary_black_hole_parameters,
 )
-from bilby.core.prior import Uniform, Sine, Cosine
+from bilby.core.prior import LogUniform, Prior, PriorDict, Uniform, Sine, Cosine
+from bilby.core.utils import random
 
 import numpy as np
 from typing import Dict, Set, Any
@@ -23,10 +25,41 @@ class BBHExtrinsicPriorDict(BBHPriorDict):
 
     It also contains a method for estimating the standardization parameters.
 
+    A prior may name another parameter X of the dict as its maximum (see
+    `insert_named_maxima`). X is then drawn first, and the bounded parameter below it,
+    row by row. `bounds` holds the X of each bounded parameter.
+
     TODO:
         * Add support for zenith/azimuth
         * Defaults?
     """
+
+    def from_dictionary(self, dictionary):
+        """Build the priors. A prior that names a parameter X as its maximum is built
+        on the largest X."""
+        dictionary, self.bounds = insert_named_maxima(dictionary)
+        super().from_dictionary(dictionary)
+        for key, x in self.bounds.items():
+            if not self[x].minimum > self[key].minimum:
+                raise ValueError(
+                    f"The {x} prior minimum ({self[x].minimum}) must exceed the "
+                    f"{key} prior minimum ({self[key].minimum})."
+                )
+
+    def sample_subset(self, keys=iter([]), size=None):
+        """Draw the parameters. A parameter bounded by another parameter is drawn
+        below the drawn bound, row by row."""
+        samples = super().sample_subset(keys=keys, size=size)
+        for key, x in self.bounds.items():
+            if key in samples:
+                samples[key] = sample_below(self[key], samples[x], size)
+        return samples
+
+    def copy(self):
+        """Copy the dict. bilby rebuilds it from the priors, which loses `bounds`."""
+        prior = super().copy()
+        prior.bounds = self.bounds
+        return prior
 
     def default_conversion_function(self, sample):
         out_sample = fill_from_fixed_priors(sample, self)
@@ -69,7 +102,10 @@ class BBHExtrinsicPriorDict(BBHPriorDict):
             for key in keys:
                 p = self[key]
                 # A few analytic cases
-                if isinstance(p, Uniform):
+                if key in self.bounds:
+                    # A bounded parameter does not follow its prior on the largest X.
+                    estimation_keys.append(key)
+                elif isinstance(p, Uniform):
                     mean[key] = (p.maximum + p.minimum) / 2.0
                     std[key] = np.sqrt((p.maximum - p.minimum) ** 2.0 / 12.0).item()
                 elif isinstance(p, Sine) and p.minimum == 0.0 and p.maximum == np.pi:
@@ -143,6 +179,97 @@ default_inference_parameters = [
     "dec",
     "psi",
 ]
+
+
+class WithLogUniformFraction(Prior):
+    """
+    A prior `base` mixed with a log-uniform prior on the same range. The density is
+
+        p(x) = (1 - eps) p_base(x) + eps / (x ln(maximum / minimum)),
+
+    where eps is `log_uniform_fraction`, in [0, 1].
+    """
+
+    def __init__(self, base: Prior, log_uniform_fraction: float):
+        if not 0 <= log_uniform_fraction <= 1:
+            raise ValueError(
+                f"log_uniform_fraction must be in [0, 1], got {log_uniform_fraction}."
+            )
+        super().__init__(name=base.name, minimum=base.minimum, maximum=base.maximum)
+        self.base = base
+        self.log_uniform_fraction = log_uniform_fraction
+        self.log_uniform = LogUniform(base.minimum, base.maximum)
+
+    def prob(self, val):
+        """Evaluate the density p(val) given in the class docstring."""
+        eps = self.log_uniform_fraction
+        return (1 - eps) * self.base.prob(val) + eps * self.log_uniform.prob(val)
+
+    def cdf(self, val):
+        eps = self.log_uniform_fraction
+        return (1 - eps) * self.base.cdf(val) + eps * self.log_uniform.cdf(val)
+
+    def sample(self, size: int | None = None):
+        """Draw `size` values, or a single number by default."""
+        return sample_below(self, self.maximum, size)
+
+    def rescale(self, val):
+        raise NotImplementedError("The mixture has no closed-form inverse CDF.")
+
+
+def sample_below(prior: Prior, maximum, size: int | None = None):
+    """Draw from a prior truncated at `maximum`, which is one number or one value per
+    draw. The draws are as accurate as the prior's own CDF, which bilby tabulates on a
+    fixed grid for cosmological distance priors."""
+    if isinstance(prior, WithLogUniformFraction):
+        # Each part is truncated on its own, which keeps the log-uniform fraction.
+        log_uniform = random.rng.uniform(size=size) < prior.log_uniform_fraction
+        return np.where(
+            log_uniform,
+            sample_below(prior.log_uniform, maximum, size),
+            sample_below(prior.base, maximum, size),
+        )[()]
+    # Inverse transform sampling on [minimum, maximum].
+    return prior.rescale(random.rng.uniform(size=size) * prior.cdf(maximum))
+
+
+def insert_named_maxima(
+    prior_settings: dict, values: dict | None = None
+) -> tuple[dict, dict]:
+    """
+    Replace the parameter names that priors give as their maxima by numbers.
+
+    A prior may name another parameter X of the same settings as its maximum:
+
+        luminosity_distance_max: bilby.core.prior.LogUniform(minimum=150.0,
+            maximum=20000.0)
+        luminosity_distance: bilby.gw.prior.UniformComovingVolume(minimum=100.0,
+            maximum=luminosity_distance_max, name='luminosity_distance')
+
+    bilby cannot build a prior from the name, so a number is inserted for it. This is
+    `values[X]` if values are given, and otherwise the largest X, the maximum of the
+    prior of X. The prior must be one that a smaller maximum truncates, as for Uniform,
+    PowerLaw and UniformComovingVolume.
+
+    Returns
+    -------
+    dict
+        A copy of the settings with numbers in place of the names.
+    dict
+        The X of each bounded parameter, here
+        {"luminosity_distance": "luminosity_distance_max"}.
+    """
+    settings, bounds = dict(prior_settings), {}
+    names = "|".join(map(re.escape, prior_settings))
+    named_maximum = re.compile(rf"\bmaximum\s*=\s*({names})\b")
+    for key, value in prior_settings.items():
+        named = isinstance(value, str) and named_maximum.search(value)
+        if named:
+            bounds[key] = x = named[1]
+            largest = PriorDict({x: settings[x]})[x].maximum
+            number = float(largest if values is None else values[x])
+            settings[key] = named_maximum.sub(f"maximum={number}", value, count=1)
+    return settings, bounds
 
 
 def build_prior_with_defaults(prior_settings: Dict[str, str]):
