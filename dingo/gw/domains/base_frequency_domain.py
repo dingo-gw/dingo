@@ -138,6 +138,19 @@ class BaseFrequencyDomain(Domain, ABC):
             )
         return self.add_phase(data, phase_shift)
 
+    def time_translate_signal(
+        self, data: np.ndarray, dt: float | np.ndarray
+    ) -> np.ndarray:
+        """
+        Time-translate a signal by dt, the delay with which it arrives at a detector.
+
+        On this domain it is time_translate_data. On a multibanded domain the shift
+        is also averaged over each bin
+        (MultibandedFrequencyDomain.time_translate_signal). Parameters and returns
+        are as in time_translate_data, for numpy data.
+        """
+        return self.time_translate_data(data, dt)
+
     @staticmethod
     def add_phase(
         data: np.ndarray | torch.Tensor, phase: np.ndarray | torch.Tensor

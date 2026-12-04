@@ -13,7 +13,6 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
-from bilby.core.prior import DeltaFunction
 
 from dingo.gw.dataset._multibanded_domain_utils import build_extreme_prior
 from dingo.gw.dataset.evaluate_multibanded_domain import _evaluate_multibanding_main
@@ -327,11 +326,6 @@ class TestBuildExtremePrior:
         assert prior["chirp_mass"].minimum == nominal_minimum
         assert prior["chirp_mass"].maximum == pytest.approx(nominal_minimum, rel=1e-8)
 
-    def test_geocent_time_fixed_at_boundary(self, settings):
-        prior = build_extreme_prior(settings)
-        assert isinstance(prior["geocent_time"], DeltaFunction)
-        assert prior["geocent_time"].peak == 0.12
-
     def test_input_settings_not_mutated(self, settings):
         original_chirp_mass = settings["intrinsic_prior"]["chirp_mass"]
         original_geocent_time = settings["intrinsic_prior"]["geocent_time"]
@@ -403,7 +397,7 @@ class TestEvaluateMultibandingMain:
             _evaluate_multibanding_main(path, num_samples=2)
 
     def test_uses_extreme_prior(self, mfd_settings_file):
-        """Verify that the extreme prior (min chirp mass, geocent_time=0.12) is applied."""
+        """Verify that the extreme prior (min chirp mass) is applied."""
         captured_prior = {}
 
         def mock_generate(waveform_generator, prior, num_samples, num_processes):
@@ -414,7 +408,7 @@ class TestEvaluateMultibandingMain:
                 "h_plus": np.ones((num_samples, n), dtype=complex),
                 "h_cross": np.ones((num_samples, n), dtype=complex),
             }
-            return pd.DataFrame({"dummy": range(num_samples)}), pols
+            return pd.DataFrame({"geocent_time": [0.12] * num_samples}), pols
 
         def mock_parallel(waveform_generator, parameters):
             ufd = waveform_generator.domain
@@ -444,8 +438,50 @@ class TestEvaluateMultibandingMain:
         prior = captured_prior["prior"]
         assert prior["chirp_mass"].minimum == nominal_minimum
         assert prior["chirp_mass"].maximum == pytest.approx(nominal_minimum, rel=1e-8)
-        assert isinstance(prior["geocent_time"], DeltaFunction)
-        assert prior["geocent_time"].peak == 0.12
+
+
+def test_waveforms_carry_the_time_shifts_of_both_prior_ends():
+    """The waveforms used to choose the bands equal the generator's polarizations
+    (merger at t = 0) at the same parameters, time-shifted on the uniform grid to the
+    ends of the geocent_time prior plus the Earth light-crossing time: rows 0 and 1 to
+    the upper end, rows 2 and 3 to the lower end."""
+    import lal
+
+    from dingo.gw.dataset import generate_multibanded_domain as gmd
+    from dingo.gw.waveform_generator import (
+        WaveformGenerator,
+        generate_waveforms_parallel,
+    )
+
+    settings = {
+        "domain": {
+            "type": "UniformFrequencyDomain",
+            "f_min": 20.0,
+            "f_max": 256.0,
+            "delta_f": 0.25,
+        },
+        "waveform_generator": {"approximant": "IMRPhenomPv2", "f_ref": 20.0},
+        # A BBH approximant: no tidal parameters.
+        "intrinsic_prior": {
+            k: v for k, v in INTRINSIC_PRIOR.items() if not k.startswith("lambda")
+        },
+    }
+    ufd, parameters, polarizations, _, _, _ = gmd._generate_whitened_waveforms(
+        settings,
+        build_extreme_prior(settings),
+        "aLIGO_ZERO_DET_high_P_asd.txt",
+        4,
+        geocent_time_min=-0.03,
+        geocent_time_max=0.05,
+    )
+    # The tool generates at twice the resolution and subsamples; do the same here.
+    ufd_2x = UniformFrequencyDomain(f_min=20.0, f_max=256.0, delta_f=0.125)
+    generator = WaveformGenerator(domain=ufd_2x, **settings["waveform_generator"])
+    h = generate_waveforms_parallel(generator, parameters)["h_plus"][:, ::2]
+    r = lal.REARTH_SI / lal.C_SI
+    dt = np.array([0.05 + r, 0.05 + r, -0.03 - r, -0.03 - r])
+    expected = ufd.time_translate_data(h, dt)
+    assert np.allclose(polarizations["h_plus"], expected, rtol=1e-6, atol=0)
 
 
 # ---------------------------------------------------------------------------
