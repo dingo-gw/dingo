@@ -425,3 +425,29 @@ def test_nsf_layer_norm_rejects_autoregressive():
             num_flow_steps=2,
             base_transform_kwargs=_layer_norm_kwargs("rq-autoregressive"),
         )
+
+
+def test_lu_linear_stays_fp32_under_autocast():
+    """Under autocast, glasflow's LULinear returns the autocast dtype. DingoLULinear
+    returns fp32 with the values it gives without autocast, and its state dict is
+    that of LULinear."""
+    from glasflow.nflows import transforms
+    from dingo.core.nn.nsf import create_linear_transform
+
+    torch.manual_seed(0)
+    lu = create_linear_transform(5)._transforms[1]
+    with torch.no_grad():
+        for p in lu.parameters():
+            p.normal_()
+    reference = transforms.LULinear(5, identity_init=True)
+    reference.load_state_dict(lu.state_dict())
+    x = torch.randn(3, 5)
+    expected, expected_logabsdet = reference(x)  # fp32, no autocast
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        assert reference(x)[0].dtype == torch.bfloat16
+        outputs, logabsdet = lu(x)
+        inverse, _ = lu.inverse(outputs)
+    assert outputs.dtype == logabsdet.dtype == inverse.dtype == torch.float32
+    assert torch.equal(outputs, expected)
+    assert torch.equal(logabsdet, expected_logabsdet)
+    assert torch.allclose(inverse, x, atol=1e-4)
