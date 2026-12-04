@@ -3,6 +3,7 @@
 #
 
 import argparse
+import math
 
 import configargparse
 from packaging import version
@@ -22,6 +23,31 @@ logger.name = "dingo_pipe"
 
 # bilby_pipe v1.8.0 changed mutually exclusive group handling
 _BILBY_PIPE_V1_8 = version.parse(bilby_pipe.__version__) >= version.parse("1.8.0")
+
+
+def add_sampling_retry_arguments(parser):
+    """Share retry limits and defaults between pipeline and result commands."""
+    parser.add_argument(
+        "--min-rss", "--min_rss", type=int, default=0,
+        help="Minimum rejection-sample count after importance sampling. "
+        "Use 0 to disable adaptive sampling (the default).",
+    )
+    parser.add_argument(
+        "--max-n-samples", "--max_n_samples", type=int, default=2_000_000,
+        help="Positive integer limit on proposal samples requested in any additional "
+        "sampling round. If exceeded, finish with a low-RSS warning.",
+    )
+    parser.add_argument(
+        "--shortfall-safety-margin", "--shortfall_safety_margin",
+        type=float, default=2.0,
+        help="Multiplier on the RSS shortfall when estimating additional proposals. "
+        "Each retry requests at least 10000 proposals.",
+    )
+    parser.add_argument(
+        "--max-retries", "--max_retries", type=int, default=0,
+        help="Maximum sampling restarts when min-rss is positive. "
+        "Defaults to 0 (no restarts); set a positive value to enable retries."
+    )
 
 
 class StoreBoolean(argparse.Action):
@@ -1610,6 +1636,7 @@ def create_parser(top_level=True, usage=None):
         help="Number of samples per batch. This is limited by the amount of GPU RAM. "
         "Default is 50000",
     )
+    add_sampling_retry_arguments(sampler_parser)
     sampler_parser.add(
         "--sampling-seed",
         type=noneint,
