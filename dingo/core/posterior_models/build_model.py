@@ -97,9 +97,12 @@ def autocomplete_model_kwargs(model_kwargs: dict, data_sample: list):
     context_parameters = data_sample[1 + num_data_inputs :]
     num_context_parameters = len(context_parameters[0]) if context_parameters else 0
     # Only recorded when nonzero, so that networks without context parameters stay
-    # loadable by earlier Dingo versions.
+    # loadable by earlier Dingo versions. Cleared otherwise, so that a settings
+    # file carrying the key from an earlier run cannot disagree with context_dim.
     if num_context_parameters:
         model_kwargs["num_context_parameters"] = num_context_parameters
+    else:
+        model_kwargs.pop("num_context_parameters", None)
 
     if embedding_type == "transformer":
         tokenizer_kwargs = model_kwargs["embedding_kwargs"]["tokenizer_kwargs"]

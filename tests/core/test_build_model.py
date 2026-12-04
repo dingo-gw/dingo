@@ -90,6 +90,24 @@ def test_autocomplete_model_kwargs_with_gnpe_proxies():
     assert model_kwargs["posterior_kwargs"]["context_dim"] == 10
 
 
+def test_autocomplete_model_kwargs_clears_stale_num_context_parameters():
+    """context_dim is recomputed on every call, so num_context_parameters must be
+    too. A settings file derived from an earlier run's metadata carries the key; reused
+    for data without context parameters, the two would otherwise disagree and the
+    network would slice off its only data input."""
+    model_kwargs = {
+        "embedding_kwargs": {"output_dim": 8},
+        "posterior_kwargs": {},
+        "num_context_parameters": 2,  # left over from an earlier GNPE run
+    }
+    autocomplete_model_kwargs(
+        model_kwargs, data_sample=[np.zeros(4), np.zeros((2, 3, 20))]
+    )
+
+    assert "num_context_parameters" not in model_kwargs
+    assert model_kwargs["posterior_kwargs"]["context_dim"] == 8
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

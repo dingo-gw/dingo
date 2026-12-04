@@ -115,6 +115,25 @@ def test_update_model_config_converts_added_context():
     assert settings == {"embedding_type": "resnet"}
 
 
+@pytest.mark.parametrize("embedding_type", ["resnet", "ResNet", None])
+def test_update_model_config_converts_added_context_for_any_resnet_spelling(
+    embedding_type,
+):
+    """The conversion must not depend on how embedding_type is spelled, or on it
+    being absent: every other consumer reads it as (embedding_type or "resnet").lower().
+    A stored None (or different case) used to leave added_context in place, which then
+    reached the enet builder as an unexpected keyword argument."""
+    settings = {
+        "posterior_model_type": "normalizing_flow",
+        "embedding_type": embedding_type,
+        "posterior_kwargs": {"context_dim": 131},
+        "embedding_kwargs": {"output_dim": 128, "added_context": True},
+    }
+    update_model_config(settings)
+    assert settings["num_context_parameters"] == 3
+    assert "added_context" not in settings["embedding_kwargs"]
+
+
 # ---------------------------------------------------------------------------
 # update_model_config — dingo-t1 transformer kwargs
 # ---------------------------------------------------------------------------
