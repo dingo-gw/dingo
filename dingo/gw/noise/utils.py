@@ -17,7 +17,13 @@ from dingo.gw.noise.asd_dataset import ASDDataset
 """
 Catalogue against which to check that no event is present in the estimated PSDs
 """
-CATALOGS = ["GWTC-1-confident", "GWTC-2.1-confident", "GWTC-3-confident"]
+CATALOGS = [
+    "GWTC-1-confident",
+    "GWTC-2.1-confident",
+    "GWTC-3-confident",
+    "GWTC-4.1",  # O4a; supersedes GWTC-4.0
+    "GWTC-5.0",  # O4b
+]
 
 """
 Contains links for PSD segment lists with quality label BURST_CAT2 from the Gravitational Wave Open Science Center.
@@ -50,6 +56,21 @@ URL_DIRECTORY = {
     "O3_V1": [
         "https://gwosc.org/timeline/segments/O3a_16KHZ_R1/V1_BURST_CAT2/1238166018/1253977218/",
         "https://gwosc.org/timeline/segments/O3b_16KHZ_R1/V1_BURST_CAT2/1256655618/1269363618/",
+    ],
+    "O4a_H1": [
+        "https://gwosc.org/timeline/segments/O4a_16KHZ_R1/H1_BURST_CAT2/1368195220/1389456018/"
+    ],
+    "O4a_L1": [
+        "https://gwosc.org/timeline/segments/O4a_16KHZ_R1/L1_BURST_CAT2/1368195220/1389456018/"
+    ],
+    "O4b_H1": [
+        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/H1_BURST_CAT2/1396417050/1422118818/"
+    ],
+    "O4b_L1": [
+        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/L1_BURST_CAT2/1396417050/1422118818/"
+    ],
+    "O4b_V1": [
+        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/V1_BURST_CAT2/1396417050/1422118818/"
     ],
 }
 
@@ -98,6 +119,23 @@ def get_time_segments(settings):
     time_psd = settings["time_psd"]
     time_gap = settings["time_gap"]
     num_psds_max = settings.get("num_psds_max")
+
+    # Validate before downloading event catalogues, so a bad run/detector
+    # combination fails immediately rather than after several HTTP requests.
+    missing = [d for d in settings["detectors"] if f"{run}_{d}" not in URL_DIRECTORY]
+    if missing:
+        available = sorted(
+            k.removeprefix(f"{run}_") for k in URL_DIRECTORY if k.startswith(f"{run}_")
+        )
+        detail = (
+            f"GWOSC provides only {', '.join(available)} for {run}."
+            if available
+            else f"Unknown observing run {run!r}."
+        )
+        raise ValueError(
+            f"No GWOSC segment list for {', '.join(missing)} in observing run "
+            f"{run}. {detail}"
+        )
 
     event_list = get_event_gps_times()
 
