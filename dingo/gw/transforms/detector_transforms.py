@@ -203,11 +203,7 @@ class ProjectOntoDetectors(object):
 
             # (3) time shift the strain (tc_ref is 0, see above).
             dt = extrinsic_parameters[f"{ifo.name}_time"] - tc_ref
-            strain = self.domain.time_translate_data(strain, dt)
-            # Real data are shifted before decimation; match that within each bin.
-            if getattr(self.domain, "bin_averaged_time_shifts", False):
-                strain = strain * self.domain.time_shift_bin_average(dt)
-            strains[ifo.name] = strain
+            strains[ifo.name] = self.domain.time_translate_signal(strain, dt)
 
         # Add extrinsic parameters corresponding to the transformations
         # applied in the loop above to parameters. These have all been popped off of

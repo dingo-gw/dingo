@@ -83,9 +83,8 @@ def time_shift_polarizations(
     2 and 3 at the lower end, and so on. (Pairs, because the chirp-mass offset of
     :func:`heterodyne_polarizations` alternates by single rows.)
 
-    On a multibanded domain this is the shift of the training path
-    (ProjectOntoDetectors): the band-centre phase, times the bin-average factor if
-    the domain has ``bin_averaged_time_shifts``.
+    The shift is that of the training path (ProjectOntoDetectors),
+    ``domain.time_translate_signal``.
 
     Parameters
     ----------
@@ -108,11 +107,7 @@ def time_shift_polarizations(
         geocent_time_max + earth_crossing_time,
         geocent_time_min - earth_crossing_time,
     )
-    shifted = {k: domain.time_translate_data(v, dt) for k, v in polarizations.items()}
-    if getattr(domain, "bin_averaged_time_shifts", False):
-        factor = domain.time_shift_bin_average(dt)
-        shifted = {k: v * factor for k, v in shifted.items()}
-    return shifted
+    return {k: domain.time_translate_signal(v, dt) for k, v in polarizations.items()}
 
 
 def heterodyne_polarizations(

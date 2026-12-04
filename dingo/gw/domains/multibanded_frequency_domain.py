@@ -59,10 +59,11 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
             for the decimation. This determines the decimation details and the noise_std.
             Either provided as dict for build_domain, or as domain_object.
         bin_averaged_time_shifts: bool
-            Whether ProjectOntoDetectors multiplies the time-shifted strain by
-            time_shift_bin_average(dt), to match data shifted on the base domain and
-            then decimated. Not applied by TimeShiftStrain (GNPE), which shifts data
-            that are already decimated. Default: True.
+            Whether time_translate_signal, which ProjectOntoDetectors uses, multiplies
+            the shifted signal by time_shift_bin_average(dt), to match data shifted on
+            the base domain and then decimated. time_translate_data, which
+            TimeShiftStrain (GNPE) uses on data that are already decimated, is not
+            affected. Default: True.
         """
         super().__init__()
         if isinstance(base_domain, dict):
@@ -208,6 +209,23 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
         """
         dt = np.asarray(dt, dtype=float)[..., None]
         return np.sinc(dt * self.delta_f) / np.sinc(dt * self.base_domain.delta_f)
+
+    def time_translate_signal(
+        self, data: np.ndarray, dt: float | np.ndarray
+    ) -> np.ndarray:
+        """
+        Time-translate a signal by dt, with the shift averaged over each bin.
+
+        This is time_translate_data times time_shift_bin_average(dt), if
+        bin_averaged_time_shifts. Use it where a waveform is given its arrival time
+        at a detector: real data are shifted on the base domain and then decimated.
+        Data that are already on this domain (the GNPE realignment) are shifted with
+        time_translate_data. Parameters and returns are as there, for numpy data.
+        """
+        data = self.time_translate_data(data, dt)
+        if self.bin_averaged_time_shifts:
+            data = data * self.time_shift_bin_average(dt)
+        return data
 
     def update(self, new_settings: dict):
         """
