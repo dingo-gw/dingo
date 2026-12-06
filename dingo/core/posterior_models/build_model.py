@@ -76,7 +76,7 @@ def autocomplete_model_kwargs(model_kwargs: dict, data_sample: list):
     * set input dimension of embedding net to shape of data_sample[1]
     * set dimension of parameter space to len(data_sample[0])
     * set the number of context parameters (e.g., GNPE proxies), which the posterior
-      network concatenates to the embedded data
+      network concatenates to the embedded data (0 if there are none)
     * set context dim of posterior model to output dim of embedding net + number of
       context parameters
 
@@ -85,10 +85,12 @@ def autocomplete_model_kwargs(model_kwargs: dict, data_sample: list):
     model_kwargs: dict
         Model settings, which are modified in-place.
     data_sample: list
-        Sample from dataloader (e.g., wfd[0]) used for autocomplection.
-        Should be of format [parameters, *data, context_parameters], where data is
-        [GW data] (resnet) or [GW data, position, token_mask] (transformer), and the
-        last element is only there if the model has context parameters.
+        Sample from dataloader (e.g., wfd[0]) used for autocomplection. One of
+
+        * [parameters, GW data] (resnet),
+        * [parameters, GW data, position, token_mask] (transformer),
+
+        followed by one more element, the context parameters, if the model has any.
     """
     model_kwargs["posterior_kwargs"]["input_dim"] = len(data_sample[0])
 
@@ -96,13 +98,7 @@ def autocomplete_model_kwargs(model_kwargs: dict, data_sample: list):
     num_data_inputs = 3 if embedding_type == "transformer" else 1
     context_parameters = data_sample[1 + num_data_inputs :]
     num_context_parameters = len(context_parameters[0]) if context_parameters else 0
-    # Only recorded when nonzero, so that networks without context parameters stay
-    # loadable by earlier Dingo versions. Cleared otherwise, so that a settings
-    # file carrying the key from an earlier run cannot disagree with context_dim.
-    if num_context_parameters:
-        model_kwargs["num_context_parameters"] = num_context_parameters
-    else:
-        model_kwargs.pop("num_context_parameters", None)
+    model_kwargs["num_context_parameters"] = num_context_parameters
 
     if embedding_type == "transformer":
         tokenizer_kwargs = model_kwargs["embedding_kwargs"]["tokenizer_kwargs"]
