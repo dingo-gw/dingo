@@ -42,6 +42,7 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
         nodes: Iterable[float],
         delta_f_initial: float,
         base_domain: Union[UniformFrequencyDomain, dict],
+        bin_averaged_time_shifts: bool = True,
     ):
         """
         Parameters
@@ -57,6 +58,12 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
             Original (uniform frequency) domain of data, which is the starting point
             for the decimation. This determines the decimation details and the noise_std.
             Either provided as dict for build_domain, or as domain_object.
+        bin_averaged_time_shifts: bool
+            Whether time_translate_signal, which ProjectOntoDetectors uses, multiplies
+            the shifted signal by time_shift_bin_average(dt), to match data shifted on
+            the base domain and then decimated. time_translate_data, which
+            TimeShiftStrain (GNPE) uses on data that are already decimated, is not
+            affected. Default: True.
         """
         super().__init__()
         if isinstance(base_domain, dict):
@@ -66,6 +73,7 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
 
         self.nodes = np.array(nodes, dtype=np.float32)
         self.base_domain = base_domain
+        self.bin_averaged_time_shifts = bin_averaged_time_shifts
         self._initialize_bands(delta_f_initial)
         if not isinstance(self.base_domain, UniformFrequencyDomain):
             raise ValueError(
@@ -182,6 +190,43 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
 
         return data_decimated
 
+    def time_shift_bin_average(self, dt: float | np.ndarray) -> np.ndarray:
+        r"""
+        Real factor that turns the band-centre time shift of time_translate_data()
+        into the decimation of data shifted on the base domain, for data constant
+        across each bin: a bin averages $N$ base bins of width $\delta f$ centred on
+        $\bar f$, so the bin average of $\exp(-2\pi i f\,dt)$ is
+        $$
+        \exp(-2\pi i \bar f\,dt)\,\frac{\sin(\pi N \delta f\,dt)}{N \sin(\pi
+        \delta f\,dt)}.
+        $$
+        The fraction is $\mathrm{sinc}(\Delta f\,dt)/\mathrm{sinc}(\delta f\,dt)$ with
+        $\Delta f = N\delta f$ and numpy's $\mathrm{sinc}(x) = \sin(\pi x)/(\pi x)$.
+
+        Returns
+        -------
+        Factor of shape (*np.shape(dt), len(self)).
+        """
+        dt = np.asarray(dt, dtype=float)[..., None]
+        return np.sinc(dt * self.delta_f) / np.sinc(dt * self.base_domain.delta_f)
+
+    def time_translate_signal(
+        self, data: np.ndarray, dt: float | np.ndarray
+    ) -> np.ndarray:
+        """
+        Time-translate a signal by dt, with the shift averaged over each bin.
+
+        This is time_translate_data times time_shift_bin_average(dt), if
+        bin_averaged_time_shifts. Use it where a waveform is given its arrival time
+        at a detector: real data are shifted on the base domain and then decimated.
+        Data that are already on this domain (the GNPE realignment) are shifted with
+        time_translate_data. Parameters and returns are as there, for numpy data.
+        """
+        data = self.time_translate_data(data, dt)
+        if self.bin_averaged_time_shifts:
+            data = data * self.time_shift_bin_average(dt)
+        return data
+
     def update(self, new_settings: dict):
         """
         Update the domain by truncating the frequency range (by specifying new f_min,
@@ -195,13 +240,25 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
         ----------
         new_settings : dict
             Settings dictionary. Keys must either be the keys contained in domain_dict, or
-            a subset of ["f_min", "f_max"].
+            a subset of ["f_min", "f_max"]. A domain dict without
+            bin_averaged_time_shifts is read with the default, True.
         """
         if set(new_settings.keys()).issubset(["f_min", "f_max"]):
             self._set_new_range(**new_settings)
-        elif set(new_settings.keys()) == self.domain_dict.keys():
+        elif {"bin_averaged_time_shifts", *new_settings} == self.domain_dict.keys():
+            # Domain dicts written before bin_averaged_time_shifts existed lack the key.
+            new_settings = {"bin_averaged_time_shifts": True, **new_settings}
             if new_settings == self.domain_dict:
                 return
+            if (
+                new_settings["bin_averaged_time_shifts"]
+                != self.bin_averaged_time_shifts
+            ):
+                raise ValueError(
+                    f"Can't update a domain with bin_averaged_time_shifts = "
+                    f"{self.bin_averaged_time_shifts} to one with "
+                    f"{new_settings['bin_averaged_time_shifts']}."
+                )
             self._set_new_range(
                 f_min=new_settings["base_domain"]["f_min"],
                 f_max=new_settings["base_domain"]["f_max"],
@@ -381,6 +438,7 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
             "nodes": self.nodes.tolist(),
             "delta_f_initial": self._delta_f_bands[0].item(),
             "base_domain": self.base_domain.domain_dict,
+            "bin_averaged_time_shifts": self.bin_averaged_time_shifts,
         }
 
 
