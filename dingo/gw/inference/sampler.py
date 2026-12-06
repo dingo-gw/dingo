@@ -262,7 +262,7 @@ class GWComposedSampler(ComposedSampler):
             # The network is given ln X for a pinned X.
             pins = dict(fixed_context_parameters)
             for log_x, x in logs.items():
-                pins[log_x] = np.log(pins.pop(x))
+                pins[log_x] = np.log(pins[x])
             steps = [DeltaFactor(pins)] + steps
         return cls(ChainComposer(steps), context)
 

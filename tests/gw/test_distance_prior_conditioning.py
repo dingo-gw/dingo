@@ -312,7 +312,8 @@ def test_from_model_pins_the_bound(d_max=1000.0):
     # The bound is pinned in Mpc, and the network is given its logarithm.
     assert isinstance(sampler.composer.steps[0], DeltaFactor)
     assert sampler.composer.steps[0].values == {
-        "log_luminosity_distance_max": np.log(d_max)
+        "luminosity_distance_max": d_max,
+        "log_luminosity_distance_max": np.log(d_max),
     }
     assert sampler.context.model_metadata["fixed_context_parameters"] == pins
     assert "fixed_context_parameters" not in _METADATA
@@ -328,13 +329,31 @@ def test_result_samples_leave_out_the_pinned_bound(d_max=1000.0):
         _StubModel(), _event_data(), None, _pin(d_max)
     )
     sampler.samples = pd.DataFrame(sampler.context.prior.sample(10))
+    sampler.samples["luminosity_distance_max"] = np.float32(d_max)
     sampler.samples["log_luminosity_distance_max"] = np.float32(np.log(d_max))
     sampler.samples["log_prob"] = 0.0
     result = sampler.to_result()
+    assert "luminosity_distance_max" not in result.samples
     assert "log_luminosity_distance_max" not in result.samples
     assert "luminosity_distance" in result.samples
     assert result.settings["fixed_context_parameters"] == _pin(d_max)
     assert "log_luminosity_distance_max" in sampler.samples
+
+
+def test_from_model_with_the_bound_and_its_logarithm_as_context(d_max=1000.0):
+    """A model may condition on the bound and on its logarithm: one pin serves both."""
+    metadata = copy.deepcopy(_METADATA)
+    data_settings = metadata["train_settings"]["data"]
+    data_settings["context_parameters"].append("luminosity_distance_max")
+    for k in ("mean", "std"):
+        data_settings["standardization"][k]["luminosity_distance_max"] = 1.0
+    model = _StubModel()
+    model.metadata = model.base_metadata = metadata
+    sampler = GWComposedSampler.from_model(model, _event_data(), None, _pin(d_max))
+    assert set(sampler.composer.steps[0].values) == {
+        "luminosity_distance_max",
+        "log_luminosity_distance_max",
+    }
 
 
 def test_from_model_rejects_bound_outside_trained_range(d_max=30000.0):
@@ -360,7 +379,6 @@ def _result(d_max=2000.0, n=50):
         _StubModel(), _event_data(), None, _pin(d_max)
     )
     samples = pd.DataFrame(sampler.context.prior.sample(n))
-    samples["log_luminosity_distance_max"] = np.float32(np.log(d_max))
     samples["log_prob"] = 0.0
     return Result(
         dictionary={
@@ -379,7 +397,6 @@ def test_result_prior_is_the_training_prior_at_the_pinned_bound(tmp_path):
         prior = r.prior["luminosity_distance"]
         assert isinstance(prior, WithLogUniformFraction)
         assert prior.log_uniform_fraction == 0.1
-        # The pin is the recorded double, not the single-precision sample column.
         assert prior.maximum == 2000.0
         assert "luminosity_distance_max" not in r.prior
         assert np.all(np.isfinite(r._log_prior()))

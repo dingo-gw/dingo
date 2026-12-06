@@ -141,7 +141,7 @@ def set_train_transforms(
     transforms = [sample_extrinsic_parameters, GetDetectorTimes(ifo_list, ref_time)]
     logs = log_context_parameters(data_settings)
     if logs:
-        transforms.append(AddLogParameters(list(logs.values())))
+        transforms.append(AddLogParameters(logs))
     # A parameter drawn below a parameter X is learned conditional on X.
     conditioned_on = [
         logs.get(p, p) for p in data_settings.get("context_parameters") or []

@@ -32,27 +32,24 @@ class SampleExtrinsicParameters(object):
 
 class AddLogParameters(object):
     """
-    Add the logarithm ln X of each given extrinsic parameter X, as log_X.
-
-    A network conditions on a parameter such as luminosity_distance_max through its
-    logarithm: log_luminosity_distance_max is listed in context_parameters (see
-    `dingo.gw.gwutils.log_context_parameters`).
+    Add the logarithm ln X of extrinsic parameters X, each under the name of its
+    context parameter (see `dingo.gw.gwutils.log_context_parameters`).
     """
 
     def __init__(self, parameters):
         """
         Parameters
         ----------
-        parameters : list of str
-            The extrinsic parameters X.
+        parameters : dict
+            {log_X: X}, e.g. {"log_luminosity_distance_max": "luminosity_distance_max"}.
         """
-        self.parameters = list(parameters)
+        self.parameters = dict(parameters)
 
     def __call__(self, input_sample):
         sample = input_sample.copy()
         extrinsic_parameters = sample["extrinsic_parameters"].copy()
-        for x in self.parameters:
-            extrinsic_parameters[f"log_{x}"] = np.log(extrinsic_parameters[x])
+        for log_x, x in self.parameters.items():
+            extrinsic_parameters[log_x] = np.log(extrinsic_parameters[x])
         sample["extrinsic_parameters"] = extrinsic_parameters
         return sample
 

@@ -75,7 +75,9 @@ def prior_from_model_metadata(metadata: dict, fixed_context_parameters: dict):
 
     The prior combines the intrinsic prior of the model's waveform dataset with the
     extrinsic prior of its training settings, completed with the default extrinsic
-    prior. A bound that training draws is set to its pinned value (see
+    prior. If a prior names another parameter as its maximum (for example
+    luminosity_distance_max), the value pinned for that parameter is inserted. This
+    raises if the pin is missing or out of range (see
     `dingo.gw.prior.insert_pinned_maxima`).
 
     Parameters
@@ -89,11 +91,6 @@ def prior_from_model_metadata(metadata: dict, fixed_context_parameters: dict):
     -------
     BBHPriorDict
         The prior.
-
-    Raises
-    ------
-    ValueError
-        If a bound that training draws is not pinned, or is pinned outside its range.
     """
     intrinsic_prior = metadata["dataset_settings"]["intrinsic_prior"]
     extrinsic_prior = insert_pinned_maxima(

@@ -137,7 +137,7 @@ def chirp_mass_scan(
     context = GWSamplerContext.from_model(model, event_data, event_metadata, pins)
     # The network is given ln X for a pinned X.
     for log_x, x in logs.items():
-        pins[log_x] = np.log(pins.pop(x))
+        pins[log_x] = np.log(pins[x])
     # The same chain as `from_model` builds, rooted here in the grid table.
     tail_steps = single_network_steps(model, context.prior)
     # Sweep the grid in blocks: a fixed table roots the chain and the flow draws

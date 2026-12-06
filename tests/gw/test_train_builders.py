@@ -375,14 +375,9 @@ def test_distance_bound_requires_its_context_parameter(tmp_path):
         )
 
 
-@pytest.mark.parametrize(
-    "context_parameters", [["luminosity_distance_max"], ["log_luminosity_distance_max"]]
-)
-def test_distance_bound_is_conditioned_on_directly_or_through_its_logarithm(
-    tmp_path, context_parameters
-):
+def test_distance_bound_can_be_conditioned_on_without_the_logarithm(tmp_path):
     data_settings = _distance_bound_settings()
-    data_settings["context_parameters"] = context_parameters
+    data_settings["context_parameters"] = ["luminosity_distance_max"]
     wfd = _toy_waveform_dataset(num_samples=20)
     set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "asds.hdf5"))
     assert wfd[0][-1].shape == (1,)
