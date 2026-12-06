@@ -9,8 +9,8 @@ from dingo.gw.domains import (
 )
 from dingo.gw.domains import build_domain, build_domain_from_model_metadata
 from dingo.gw.frequency_updates import resolve_frequency_bounds
-from dingo.gw.gwutils import get_extrinsic_prior_dict
-from dingo.gw.prior import build_prior_with_defaults, split_off_extrinsic_parameters
+from dingo.gw.gwutils import prior_from_model_metadata
+from dingo.gw.prior import split_off_extrinsic_parameters
 from dingo.gw.transforms import (
     GetDetectorTimes,
     ProjectOntoDetectors,
@@ -396,7 +396,7 @@ class Injection(GWSignal):
         self.prior = prior
 
     @classmethod
-    def from_posterior_model_metadata(cls, metadata):
+    def from_posterior_model_metadata(cls, metadata, fixed_context_parameters=None):
         """
         Instantiate an Injection based on a posterior model. The prior, waveform
         settings, etc., will all be consistent with what the model was trained with.
@@ -405,15 +405,12 @@ class Injection(GWSignal):
         ----------
         metadata : dict
             Dict which you can get via PosteriorModel.metadata
+        fixed_context_parameters : dict, optional
+            Pinned context parameters of the analysis, for a model whose prior
+            depends on them (see `prior_from_model_metadata`).
         """
-        intrinsic_prior = metadata["dataset_settings"]["intrinsic_prior"]
-        extrinsic_prior = get_extrinsic_prior_dict(
-            metadata["train_settings"]["data"]["extrinsic_prior"]
-        )
-        prior = build_prior_with_defaults({**intrinsic_prior, **extrinsic_prior})
-
         return cls(
-            prior=prior,
+            prior=prior_from_model_metadata(metadata, fixed_context_parameters or {}),
             wfg_kwargs=metadata["dataset_settings"]["waveform_generator"],
             wfg_domain=build_domain(metadata["dataset_settings"]["domain"]),
             data_domain=build_domain_from_model_metadata(metadata),

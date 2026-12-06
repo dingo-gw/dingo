@@ -294,9 +294,14 @@ class DingoPipeline(Pipeline):
 
     @staticmethod
     def _net_max_luminosity_distance(metadata):
-        prior = metadata["train_settings"]["data"]["extrinsic_prior"][
-            "luminosity_distance"
-        ]
+        from dingo.gw.prior import insert_named_maxima
+
+        # A prior that names a parameter as its maximum reaches up to the largest value
+        # of that parameter.
+        priors, _ = insert_named_maxima(
+            metadata["train_settings"]["data"]["extrinsic_prior"]
+        )
+        prior = priors["luminosity_distance"]
         match = re.search(r"\bmaximum\s*=\s*([^,)]+)", prior)
         if match is None:
             raise ValueError(f"Missing luminosity-distance prior maximum: {prior!r}")
@@ -447,9 +452,21 @@ class DingoPipeline(Pipeline):
             )
 
         compatible_networks = self._filter_compatible_networks(meta)
-        meta["networks"] = self._select_preferred_network(
-            meta, compatible_networks
-        ).copy()
+        networks = self._select_preferred_network(meta, compatible_networks)
+        net_meta = next(m for n, m in compatible_networks if n is networks)
+        networks = networks.copy()
+        # A network whose distance prior is truncated at a context parameter is run with
+        # that bound pinned at the maximum of the production's distance prior.
+        from dingo.gw.prior import insert_named_maxima
+
+        _, bounds = insert_named_maxima(
+            net_meta["train_settings"]["data"]["extrinsic_prior"]
+        )
+        if "luminosity_distance" in bounds:
+            d_max = meta["priors"]["luminosity distance"]["maximum"]
+            pin = f"{bounds['luminosity_distance']}: {d_max}"
+            networks["fixed context parameters"] = "{" + pin + "}"
+        meta["networks"] = networks
 
         # Update the ledger
         if not dryrun:

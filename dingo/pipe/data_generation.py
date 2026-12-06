@@ -295,7 +295,10 @@ class DataGenerationInput(BilbyDataGenerationInput):
                 filename=args.model, device="cpu", load_training_info=False
             )
 
-        injection = Injection.from_posterior_model_metadata(model.metadata)
+        injection = Injection.from_posterior_model_metadata(
+            model.metadata,
+            convert_string_to_dict(args.fixed_context_parameters or "{}"),
+        )
         injection.use_base_domain = True  # Do not generate MFD signals.
         injection.t_ref = self.trigger_time
         injection._initialize_transform()

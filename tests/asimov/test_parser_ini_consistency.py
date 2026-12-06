@@ -44,7 +44,6 @@ EXCLUDED_FROM_INI = {
     "fetch_open_data_kwargs",
     "final_result",
     "final_result_nsamples",
-    "fixed_context_parameters",
     "gaussian_noise",
     "generation_desired_sites",
     "generation_seed",

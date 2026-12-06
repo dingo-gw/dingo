@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 from typing import Optional
+
+import numpy as np
 from bilby.core.prior import DeltaFunction
 from dingo.core.inference.composer import ChainComposer, ComposedSampler, GibbsBlock
 from dingo.core.inference.steps import (
@@ -13,6 +15,7 @@ from dingo.core.inference.steps import (
     ProxyOffsetReparam,
 )
 from dingo.core.posterior_models import BasePosteriorModel
+from dingo.gw.gwutils import log_context_parameters
 from dingo.gw.inference.context import GWSamplerContext
 from dingo.gw.inference.steps import (
     RAToTrainingFrame,
@@ -211,7 +214,11 @@ class GWComposedSampler(ComposedSampler):
             Per-event metadata.
         fixed_context_parameters : dict, optional
             Pinned values for the model's `context_parameters`, e.g.
-            `{"chirp_mass_proxy": 1.1975, "ra": 3.446, "dec": -0.408}`.
+            `{"chirp_mass_proxy": 1.1975, "ra": 3.446, "dec": -0.408}`. For a
+            context parameter log_X of a parameter X of the extrinsic prior, pin X:
+            the network is given its logarithm. A model whose luminosity-distance
+            prior is truncated at `luminosity_distance_max` takes that bound in Mpc,
+            e.g. `{"luminosity_distance_max": 2000.0}`.
 
         Returns
         -------
@@ -220,27 +227,43 @@ class GWComposedSampler(ComposedSampler):
         Raises
         ------
         ValueError
-            For a time-GNPE model, or when the pinned keys do not match the
-            model's `context_parameters`.
+            For a time-GNPE model, when the pinned keys do not match the
+            model's `context_parameters`, or when a pinned bound of a prior is
+            outside the trained range.
         """
-        context = GWSamplerContext.from_model(model, event_data, event_metadata)
+        context = GWSamplerContext.from_model(
+            model, event_data, event_metadata, fixed_context_parameters
+        )
         data_settings = model.base_metadata["train_settings"]["data"]
         context_parameters = data_settings.get("context_parameters") or []
+        if "distance_prior_conditioning" in data_settings:
+            raise ValueError(
+                "The model's settings have a distance_prior_conditioning block, which "
+                "is no longer read. Give luminosity_distance_max a prior in "
+                "extrinsic_prior and name it as the maximum of the luminosity_distance "
+                "prior."
+            )
         if data_settings.get("gnpe_time_shifts"):
             raise ValueError(
                 "This is a time-GNPE main model (its data are time-shifted by the "
                 "proxies): use from_gnpe_models with the init model, or "
                 "from_singlestep_gnpe with a proxy source."
             )
-        if set(fixed_context_parameters or {}) != set(context_parameters):
+        logs = log_context_parameters(data_settings)
+        pin_names = [logs.get(p, p) for p in context_parameters]
+        if set(fixed_context_parameters or {}) != set(pin_names):
             raise ValueError(
                 f"The model conditions on {context_parameters}; provide "
-                f"fixed_context_parameters with exactly these keys, got "
-                f"{sorted(fixed_context_parameters or {})}."
+                f"fixed_context_parameters with exactly these keys: {pin_names}, "
+                f"got {sorted(fixed_context_parameters or {})}."
             )
         steps = single_network_steps(model, context.prior)
         if context_parameters:
-            steps = [DeltaFactor(fixed_context_parameters)] + steps
+            # The network is given ln X for a pinned X.
+            pins = dict(fixed_context_parameters)
+            for log_x, x in logs.items():
+                pins[log_x] = np.log(pins[x])
+            steps = [DeltaFactor(pins)] + steps
         return cls(ChainComposer(steps), context)
 
     @classmethod
@@ -356,14 +379,27 @@ class GWComposedSampler(ComposedSampler):
         The raw event-data dict (`GWSamplerContext.event_data`) is stored as the
         `Result` context (serialized), and the live `GWSamplerContext` is passed
         as `sampler_context`, so `Result` uses its prior and likelihood rather
-        than rebuilding them from metadata.
+        than rebuilding them from metadata. Pinned parameters that are not
+        parameters of the prior are left out of the samples.
         """
         from dingo.gw.result import Result
 
         settings = copy.deepcopy(self.context.model_metadata)
         settings["sampler"] = self.sampler_provenance()
+        # A pinned parameter that is not a parameter of the prior (a proxy, or the
+        # bound of a prior) was only an input of the network. It is recorded in the
+        # settings (the sampler provenance), and left out of the samples.
+        pinned = [
+            k
+            for step in self.composer.steps
+            if isinstance(step, DeltaFactor)
+            for k in step.values
+        ]
+        samples = self.samples.drop(
+            columns=[k for k in pinned if k not in self.context.prior]
+        )
         data_dict = {
-            "samples": self.samples,
+            "samples": samples,
             "context": self.context.event_data,
             "event_metadata": self.context.event_metadata,
             "importance_sampling_metadata": None,
