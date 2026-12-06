@@ -117,7 +117,7 @@ class DenseResidualNet(nn.Module):
     1. **Context conditioning**: glasflow's ResidualNet both concatenates the context
        to the input of the initial layer and injects it into every residual block via
        a gated linear unit (GLU). This implementation keeps the per-block GLU
-       injection but omits the input concatenation.
+       injection and concatenates at the input only with `context_at_input=True`.
 
     2. **Normalization and input shape**: glasflow's ResidualNet only supports batch
        normalization and 2D [batch, features] inputs. This implementation adds layer
@@ -145,6 +145,7 @@ class DenseResidualNet(nn.Module):
         dropout: float = 0.0,
         norm: Optional[str] = "BatchNorm",
         context_features: int = None,
+        context_at_input: bool = False,
     ):
         """
         Parameters
@@ -165,6 +166,11 @@ class DenseResidualNet(nn.Module):
         context_features: int
             Number of additional context features, which are provided to the residual
             blocks via gated linear units. If None, no additional context expected.
+        context_at_input: bool
+            Also concatenate the context to the input of the initial layer, as
+            glasflow's ResidualNet does (the NSF coupling conditioner). Default False
+            (GLU gating only), as for the embedding networks and the published
+            Dingo-T1 flow, whose checkpoints depend on the layer shapes.
         """
 
         super().__init__()
@@ -182,7 +188,11 @@ class DenseResidualNet(nn.Module):
         if all(d == self.hidden_dims[0] for d in self.hidden_dims):
             self.hidden_features = self.hidden_dims[0]
 
-        self.initial_layer = nn.Linear(self.input_dim, hidden_dims[0])
+        self.context_at_input = context_at_input
+        self.initial_layer = nn.Linear(
+            self.input_dim + (context_features if context_at_input else 0),
+            hidden_dims[0],
+        )
         self.blocks = nn.ModuleList(
             [
                 MyResidualBlock(
@@ -208,6 +218,8 @@ class DenseResidualNet(nn.Module):
         )
 
     def forward(self, x: Tensor, context: Optional[Tensor] = None) -> Tensor:
+        if self.context_at_input:
+            x = torch.cat((x, context), dim=-1)
         x = self.initial_layer(x)
         for block, resize_layer in zip(self.blocks, self.resize_layers):
             x = block(x, context=context)
