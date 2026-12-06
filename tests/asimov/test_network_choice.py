@@ -1,5 +1,4 @@
 """Test if asimov.py can correctly choose which DINGO network to use."""
-import math
 import os
 import copy
 import pytest
@@ -27,7 +26,7 @@ class DummyProduction:
             "available networks": available_networks,
             "data": {"segment length" : 4},
             "interferometers": ["H1", "L1"],
-            "quality": {
+            "likelihood": {
                 "minimum frequency": {"H1": 20, "L1": 20},
                 "maximum frequency": {"H1": 1024, "L1": 1024},
             },
@@ -193,7 +192,7 @@ def _bounded_network(valid_paths, tmp_path, bound_maximum=20000.0):
     return bounded
 
 
-PIN = "log_luminosity_distance_max"
+PIN = "luminosity_distance_max"
 
 
 @pytest.mark.asimov
@@ -210,15 +209,13 @@ def test_network_with_distance_bound_is_pinned_at_the_prior_maximum(
     pipe.before_config()
     networks = pipe.production.meta["networks"]
     assert networks["model"] == bounded["model"]
-    assert networks["fixed context parameters"] == {PIN: math.log(1000)}
+    assert networks["fixed context parameters"] == {PIN: 1000}
     assert "fixed context parameters" not in bounded
 
     # The networks are now in the ledger. A changed prior still moves the pin.
     pipe.production.meta["priors"]["luminosity distance"]["maximum"] = 500
     pipe.before_config()
-    assert pipe.production.meta["networks"]["fixed context parameters"] == {
-        PIN: math.log(500)
-    }
+    assert pipe.production.meta["networks"]["fixed context parameters"] == {PIN: 500}
 
     # Among others, the network with the tightest sufficient maximum is still preferred,
     # and a network without a bound gets no pin.
@@ -246,7 +243,7 @@ def test_network_set_in_the_blueprint_is_pinned(valid_and_invalid_paths, tmp_pat
         return pipe.production.meta["networks"]
 
     networks = networks_after_config({**bounded, "fixed context parameters": {"ra": 1.5}})
-    assert networks["fixed context parameters"] == {"ra": 1.5, PIN: math.log(1000)}
+    assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
     # A network without a bound, and a model file that cannot be read here, are left
     # as the blueprint gives them.
     assert networks_after_config(dict(valid_paths[0])) == valid_paths[0]

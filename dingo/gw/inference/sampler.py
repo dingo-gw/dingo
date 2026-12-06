@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 import copy
-import warnings
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import Optional
 
 import numpy as np
-import pandas as pd
 from bilby.core.prior import DeltaFunction
 from dingo.core.inference.composer import ChainComposer, ComposedSampler, GibbsBlock
 from dingo.core.inference.steps import (
@@ -17,6 +15,7 @@ from dingo.core.inference.steps import (
     ProxyOffsetReparam,
 )
 from dingo.core.posterior_models import BasePosteriorModel
+from dingo.gw.gwutils import log_context_parameters
 from dingo.gw.inference.context import GWSamplerContext
 from dingo.gw.inference.steps import (
     RAToTrainingFrame,
@@ -215,10 +214,11 @@ class GWComposedSampler(ComposedSampler):
             Per-event metadata.
         fixed_context_parameters : dict, optional
             Pinned values for the model's `context_parameters`, e.g.
-            `{"chirp_mass_proxy": 1.1975, "ra": 3.446, "dec": -0.408}`. A model
-            whose luminosity-distance prior is truncated at a context parameter
-            takes `log_luminosity_distance_max`, the logarithm of the upper bound
-            (in Mpc) of the prior the network assumes.
+            `{"chirp_mass_proxy": 1.1975, "ra": 3.446, "dec": -0.408}`. For a
+            context parameter log_X of a parameter X of the extrinsic prior, pin X:
+            the network is given its logarithm. A model whose luminosity-distance
+            prior is truncated at `luminosity_distance_max` takes that bound in Mpc,
+            e.g. `{"luminosity_distance_max": 2000.0}`.
 
         Returns
         -------
@@ -249,15 +249,21 @@ class GWComposedSampler(ComposedSampler):
                 "proxies): use from_gnpe_models with the init model, or "
                 "from_singlestep_gnpe with a proxy source."
             )
-        if set(fixed_context_parameters or {}) != set(context_parameters):
+        logs = log_context_parameters(data_settings)
+        pin_names = [logs.get(p, p) for p in context_parameters]
+        if set(fixed_context_parameters or {}) != set(pin_names):
             raise ValueError(
                 f"The model conditions on {context_parameters}; provide "
-                f"fixed_context_parameters with exactly these keys, got "
-                f"{sorted(fixed_context_parameters or {})}."
+                f"fixed_context_parameters with exactly these keys: {pin_names}, "
+                f"got {sorted(fixed_context_parameters or {})}."
             )
         steps = single_network_steps(model, context.prior)
         if context_parameters:
-            steps = [DeltaFactor(fixed_context_parameters)] + steps
+            # The network is given ln X for a pinned X.
+            pins = dict(fixed_context_parameters)
+            for log_x, x in logs.items():
+                pins[log_x] = np.log(pins[x])
+            steps = [DeltaFactor(pins)] + steps
         return cls(ChainComposer(steps), context)
 
     @classmethod
@@ -365,28 +371,6 @@ class GWComposedSampler(ComposedSampler):
         )
         return cls(ChainComposer(steps), context)
 
-    def run_sampler(
-        self, num_samples: Union[int, Sequence[int]], batch_size: Optional[int] = None
-    ) -> pd.DataFrame:
-        """Draw samples (see `ComposedSampler.run_sampler`). For a model conditioned
-        on the bound of its luminosity-distance prior, warn if the luminosity_distance
-        samples pile up at the pinned bound: the posterior then has mass beyond it,
-        which importance sampling cannot recover, so the bound should be raised. (A
-        bound far above the posterior is not flagged; its cost shows only in the
-        sample efficiency.)
-        """
-        samples = super().run_sampler(num_samples, batch_size)
-        if "log_luminosity_distance_max" in samples:
-            d_max = np.exp(samples["log_luminosity_distance_max"])
-            fraction = np.mean(samples["luminosity_distance"] > 0.9 * d_max)
-            if fraction > 0.01:
-                warnings.warn(
-                    f"{100 * fraction:.1f}% of the luminosity_distance samples lie "
-                    f"within 10% of luminosity_distance_max = {d_max.iloc[0]:.6g}: "
-                    f"the posterior is likely truncated; raise the bound."
-                )
-        return samples
-
     def to_result(self):
         """Export to a gw `Result` (samples + raw event data + metadata), so the
         existing post-processing pipeline -- synthetic phase, importance sampling,
@@ -395,14 +379,27 @@ class GWComposedSampler(ComposedSampler):
         The raw event-data dict (`GWSamplerContext.event_data`) is stored as the
         `Result` context (serialized), and the live `GWSamplerContext` is passed
         as `sampler_context`, so `Result` uses its prior and likelihood rather
-        than rebuilding them from metadata.
+        than rebuilding them from metadata. Pinned parameters that are not
+        parameters of the prior are left out of the samples.
         """
         from dingo.gw.result import Result
 
         settings = copy.deepcopy(self.context.model_metadata)
         settings["sampler"] = self.sampler_provenance()
+        # A pinned parameter that is not a parameter of the prior (a proxy, or the
+        # bound of a prior) was only an input of the network. It is recorded in the
+        # settings (the sampler provenance), and left out of the samples.
+        pinned = [
+            k
+            for step in self.composer.steps
+            if isinstance(step, DeltaFactor)
+            for k in step.values
+        ]
+        samples = self.samples.drop(
+            columns=[k for k in pinned if k not in self.context.prior]
+        )
         data_dict = {
-            "samples": self.samples,
+            "samples": samples,
             "context": self.context.event_data,
             "event_metadata": self.context.event_metadata,
             "importance_sampling_metadata": None,

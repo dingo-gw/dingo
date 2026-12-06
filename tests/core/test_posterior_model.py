@@ -289,6 +289,41 @@ def test_pm_scheduler(data_setup_pm_1, data_setup_optimizer_scheduler):
     assert np.allclose(factors, e.cosine_factors), "Scheduler does not load correctly."
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA not available"
+            ),
+        ),
+    ],
+)
+def test_pm_loading_keeps_optimizer_step_on_cpu(data_setup_pm_1, tmp_path, device):
+    """
+    A model loaded with its training info must keep Adam's step counters on the
+    CPU, as a new optimizer does, with their saved values. Step counters on the
+    GPU cost one device sync per parameter in every optimizer step.
+    """
+    d = data_setup_pm_1
+    pm = NormalizingFlowPosteriorModel(metadata=d.metadata, device=device)
+    pm.optimizer_kwargs = {"type": "adam", "lr": 0.0001}
+    pm.initialize_optimizer_and_scheduler()
+    for p in pm.network.parameters():
+        p.grad = torch.zeros_like(p)
+    for _ in range(3):
+        pm.optimizer.step()
+    model_filename = str(tmp_path / "model.pt")
+    pm.save_model(model_filename, save_training_info=True)
+
+    pm = NormalizingFlowPosteriorModel(model_filename=model_filename, device=device)
+    steps = [state["step"] for state in pm.optimizer.state.values()]
+    assert len(steps) == len(list(pm.network.parameters()))
+    assert all(step.device.type == "cpu" and step.item() == 3 for step in steps)
+
+
 def test_legacy_batch_norm_setting_is_converted():
     """
     Checkpoints and settings from before the `norm` option carry a boolean

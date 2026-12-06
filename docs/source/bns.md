@@ -81,9 +81,10 @@ flowchart TB
     class ctx ctxstyle
 ```
 
-The pinned values have a single owner, the chain root, and are recorded with the
-samples. The heterodyne receives the proxy through the row-aligned `prepared_data`
-contract of the [sampler context](sampling_chains.md#sampler-context). Since the
+The pinned values have a single owner, the chain root, and are recorded in the
+settings of the result. A pinned proxy is not a column of the result's samples. The
+heterodyne receives the proxy through the row-aligned `prepared_data` contract of
+the [sampler context](sampling_chains.md#sampler-context). Since the
 chain contains no Gibbs block, the samples carry their log probability and
 importance sampling proceeds without a density-recovery step.
 

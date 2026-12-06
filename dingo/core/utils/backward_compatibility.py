@@ -183,7 +183,7 @@ def update_model_config(model_settings: dict):
     # Context parameters (e.g., GNPE proxies) used to be concatenated inside the resnet
     # embedding net (`added_context`); the posterior network now does this, given
     # their number. See also `update_model_state_dict`.
-    if model_settings.get("embedding_type") == "resnet" and (
+    if (model_settings.get("embedding_type") or "resnet").lower() == "resnet" and (
         model_settings.get("embedding_kwargs") or {}
     ).pop("added_context", False):
         model_settings["num_context_parameters"] = (

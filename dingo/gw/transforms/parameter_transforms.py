@@ -7,31 +7,17 @@ from .utils import get_batch_size_of_input_sample
 
 class SampleExtrinsicParameters(object):
     """
-    Sample extrinsic parameters and add them to sample in a separate dictionary. A
-    context parameter log_X of a sampled parameter X is added as ln X.
+    Sample extrinsic parameters and add them to sample in a separate dictionary.
     """
 
-    def __init__(self, extrinsic_prior_dict, context_parameters=()):
+    def __init__(self, extrinsic_prior_dict):
         self.extrinsic_prior_dict = extrinsic_prior_dict
         self.prior = BBHExtrinsicPriorDict(extrinsic_prior_dict)
-        self.log_parameters = [
-            p
-            for p in context_parameters
-            if p.startswith("log_") and p[4:] in self.prior
-        ]
-        # A parameter drawn below a parameter X is learned conditional on X.
-        for x in self.prior.bounds.values():
-            if f"log_{x}" not in self.log_parameters:
-                raise ValueError(
-                    f"A prior is truncated at {x}: add log_{x} to context_parameters."
-                )
 
     def __call__(self, input_sample):
         sample = input_sample.copy()
         batched, batch_size = get_batch_size_of_input_sample(input_sample)
         extrinsic_parameters = self.prior.sample(batch_size if batched else None)
-        for p in self.log_parameters:
-            extrinsic_parameters[p] = np.log(extrinsic_parameters[p[4:]])
         extrinsic_parameters = {
             k: v.astype(np.float32) if batched else float(v)
             for k, v in extrinsic_parameters.items()
@@ -42,6 +28,30 @@ class SampleExtrinsicParameters(object):
     @property
     def reproduction_dict(self):
         return {"extrinsic_prior_dict": self.extrinsic_prior_dict}
+
+
+class AddLogParameters(object):
+    """
+    Add the logarithm ln X of extrinsic parameters X, each under the name of its
+    context parameter (see `dingo.gw.gwutils.log_context_parameters`).
+    """
+
+    def __init__(self, parameters):
+        """
+        Parameters
+        ----------
+        parameters : dict
+            {log_X: X}, e.g. {"log_luminosity_distance_max": "luminosity_distance_max"}.
+        """
+        self.parameters = dict(parameters)
+
+    def __call__(self, input_sample):
+        sample = input_sample.copy()
+        extrinsic_parameters = sample["extrinsic_parameters"].copy()
+        for log_x, x in self.parameters.items():
+            extrinsic_parameters[log_x] = np.log(extrinsic_parameters[x])
+        sample["extrinsic_parameters"] = extrinsic_parameters
+        return sample
 
 
 class SelectStandardizeRepackageParameters(object):

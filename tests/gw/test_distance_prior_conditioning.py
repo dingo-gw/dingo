@@ -10,7 +10,6 @@ import pickle
 import numpy as np
 import pandas as pd
 import pytest
-import torch
 from bilby.core.prior import ConditionalPriorDict, PriorDict
 from bilby.core.utils import random
 from bilby.gw.prior import UniformComovingVolume
@@ -18,7 +17,7 @@ from bilby_pipe.utils import convert_prior_string_input, parse_args
 from scipy.stats import kstest
 
 from dingo.core.inference.steps import DeltaFactor
-from dingo.gw.gwutils import get_extrinsic_prior_dict
+from dingo.gw.gwutils import get_extrinsic_prior_dict, log_context_parameters
 from dingo.gw.inference.sampler import GWComposedSampler
 from dingo.gw.injection import Injection
 from dingo.gw.prior import (
@@ -26,6 +25,7 @@ from dingo.gw.prior import (
     WithLogUniformFraction,
     build_prior_with_defaults,
     insert_named_maxima,
+    insert_pinned_maxima,
     sample_below,
 )
 from dingo.gw.result import Result
@@ -44,12 +44,14 @@ def _settings(distance):
 
 
 def _pin(d_max):
-    return {"log_luminosity_distance_max": np.log(d_max)}
+    return {"luminosity_distance_max": d_max}
 
 
 def _analysis_prior(distance, d_max):
     """The distance prior of an analysis that pins the bound at d_max."""
-    settings = get_extrinsic_prior_dict(_settings(distance), _pin(d_max))
+    settings = insert_pinned_maxima(
+        get_extrinsic_prior_dict(_settings(distance)), _pin(d_max)
+    )
     return build_prior_with_defaults(settings)["luminosity_distance"]
 
 
@@ -119,7 +121,7 @@ def test_settings_without_a_named_maximum_are_unchanged():
     # The default priors have maxima such as np.pi/2 and 2*np.pi.
     settings = get_extrinsic_prior_dict({})
     assert insert_named_maxima(settings) == (settings, {})
-    assert get_extrinsic_prior_dict({}, {"ra": 1.0}) == settings
+    assert insert_pinned_maxima(settings, {"ra": 1.0}) == settings
 
 
 @pytest.mark.parametrize("distance", [UCV, MIXTURE])
@@ -220,7 +222,9 @@ def test_training_draws_follow_the_analysis_prior_at_the_bound(distance, d_max):
 @pytest.mark.parametrize("distance", [UCV, MIXTURE])
 @pytest.mark.parametrize("d_max", [150.0, 20000.0])
 def test_analysis_prior_is_truncated_at_the_pinned_bound(distance, d_max):
-    settings = get_extrinsic_prior_dict(_settings(distance), _pin(d_max))
+    settings = insert_pinned_maxima(
+        get_extrinsic_prior_dict(_settings(distance)), _pin(d_max)
+    )
     assert "luminosity_distance_max" not in settings
     prior = build_prior_with_defaults(settings)["luminosity_distance"]
     assert np.isclose(prior.maximum, d_max)
@@ -229,13 +233,24 @@ def test_analysis_prior_is_truncated_at_the_pinned_bound(distance, d_max):
 
 
 def test_analysis_needs_the_bound_pinned_in_the_trained_range():
-    with pytest.raises(ValueError, match="pin log_luminosity_distance_max"):
-        get_extrinsic_prior_dict(_settings(UCV), {"ra": 1.0})
+    settings = get_extrinsic_prior_dict(_settings(UCV))
+    with pytest.raises(ValueError, match="pin luminosity_distance_max"):
+        insert_pinned_maxima(settings, {"ra": 1.0})
     for d_max in (100.0, 30000.0):
         with pytest.raises(ValueError, match="outside the trained range"):
-            get_extrinsic_prior_dict(_settings(UCV), _pin(d_max))
-    # Without pins the settings are those of training, with the name in place.
-    assert get_extrinsic_prior_dict(_settings(UCV))["luminosity_distance"] == UCV
+            insert_pinned_maxima(settings, _pin(d_max))
+
+
+def test_log_context_parameters_are_logarithms_of_extrinsic_prior_parameters():
+    """log_X is the logarithm of X only if X has a prior; other names are left alone."""
+    data_settings = {
+        "extrinsic_prior": _settings(UCV),
+        "context_parameters": ["log_luminosity_distance_max", "log_foo", "ra"],
+    }
+    assert log_context_parameters(data_settings) == {
+        "log_luminosity_distance_max": "luminosity_distance_max"
+    }
+    assert log_context_parameters({"extrinsic_prior": _settings(UCV)}) == {}
 
 
 _METADATA = {
@@ -294,12 +309,51 @@ def _event_data(n_bins=1025):
 def test_from_model_pins_the_bound(d_max=1000.0):
     pins = _pin(d_max)
     sampler = GWComposedSampler.from_model(_StubModel(), _event_data(), None, pins)
+    # The bound is pinned in Mpc, and the network is given its logarithm.
     assert isinstance(sampler.composer.steps[0], DeltaFactor)
+    assert sampler.composer.steps[0].values == {
+        "luminosity_distance_max": d_max,
+        "log_luminosity_distance_max": np.log(d_max),
+    }
     assert sampler.context.model_metadata["fixed_context_parameters"] == pins
     assert "fixed_context_parameters" not in _METADATA
     prior = sampler.context.prior
     assert "luminosity_distance_max" not in prior
     assert np.isclose(prior["luminosity_distance"].maximum, d_max)
+
+
+def test_result_samples_leave_out_the_pinned_bound(d_max=1000.0):
+    """The bound is not a parameter of the prior of the analysis. The Result records
+    it in its settings, in Mpc, and its samples do not carry it."""
+    sampler = GWComposedSampler.from_model(
+        _StubModel(), _event_data(), None, _pin(d_max)
+    )
+    sampler.samples = pd.DataFrame(sampler.context.prior.sample(10))
+    sampler.samples["luminosity_distance_max"] = np.float32(d_max)
+    sampler.samples["log_luminosity_distance_max"] = np.float32(np.log(d_max))
+    sampler.samples["log_prob"] = 0.0
+    result = sampler.to_result()
+    assert "luminosity_distance_max" not in result.samples
+    assert "log_luminosity_distance_max" not in result.samples
+    assert "luminosity_distance" in result.samples
+    assert result.settings["fixed_context_parameters"] == _pin(d_max)
+    assert "log_luminosity_distance_max" in sampler.samples
+
+
+def test_from_model_with_the_bound_and_its_logarithm_as_context(d_max=1000.0):
+    """A model may condition on the bound and on its logarithm: one pin serves both."""
+    metadata = copy.deepcopy(_METADATA)
+    data_settings = metadata["train_settings"]["data"]
+    data_settings["context_parameters"].append("luminosity_distance_max")
+    for k in ("mean", "std"):
+        data_settings["standardization"][k]["luminosity_distance_max"] = 1.0
+    model = _StubModel()
+    model.metadata = model.base_metadata = metadata
+    sampler = GWComposedSampler.from_model(model, _event_data(), None, _pin(d_max))
+    assert set(sampler.composer.steps[0].values) == {
+        "luminosity_distance_max",
+        "log_luminosity_distance_max",
+    }
 
 
 def test_from_model_rejects_bound_outside_trained_range(d_max=30000.0):
@@ -316,33 +370,6 @@ def test_from_model_refuses_a_distance_prior_conditioning_block():
         GWComposedSampler.from_model(model, _event_data(), None, _pin(1000.0))
 
 
-class _StubComposer:
-    """Returns fixed samples at a bound of 1000 Mpc."""
-
-    def __init__(self, luminosity_distance):
-        self.luminosity_distance = torch.tensor(luminosity_distance)
-
-    def sample(self, num_samples, context, batch_size):
-        n = len(self.luminosity_distance)
-        return {
-            "luminosity_distance": self.luminosity_distance,
-            "log_luminosity_distance_max": torch.full((n,), np.log(1000.0)),
-        }
-
-
-def test_run_sampler_warns_when_samples_pile_up_at_bound():
-    sampler = GWComposedSampler(_StubComposer(np.linspace(500.0, 999.0, 100)), None)
-    with pytest.warns(UserWarning, match="truncated"):
-        sampler.run_sampler(100)
-
-
-def test_run_sampler_is_quiet_below_bound(recwarn):
-    sampler = GWComposedSampler(_StubComposer(np.linspace(100.0, 800.0, 100)), None)
-    samples = sampler.run_sampler(100)
-    assert isinstance(samples, pd.DataFrame)
-    assert not [w for w in recwarn if "truncated" in str(w.message)]
-
-
 def _result(d_max=2000.0, n=50):
     """A Result of a network conditioned on the bound, pinned at d_max. Its settings
     are the metadata of the sampler context, which record the pin, and its samples are
@@ -352,7 +379,6 @@ def _result(d_max=2000.0, n=50):
         _StubModel(), _event_data(), None, _pin(d_max)
     )
     samples = pd.DataFrame(sampler.context.prior.sample(n))
-    samples["log_luminosity_distance_max"] = np.float32(np.log(d_max))
     samples["log_prob"] = 0.0
     return Result(
         dictionary={
@@ -371,8 +397,7 @@ def test_result_prior_is_the_training_prior_at_the_pinned_bound(tmp_path):
         prior = r.prior["luminosity_distance"]
         assert isinstance(prior, WithLogUniformFraction)
         assert prior.log_uniform_fraction == 0.1
-        # The pin is the recorded double, not the single-precision sample column.
-        assert prior.maximum == np.exp(np.log(2000.0))
+        assert prior.maximum == 2000.0
         assert "luminosity_distance_max" not in r.prior
         assert np.all(np.isfinite(r._log_prior()))
     assert "luminosity_distance" in result.parameter_subset(["chirp_mass"]).prior
@@ -403,7 +428,7 @@ def test_injection_prior_is_the_prior_at_the_pinned_bound():
     prior = Injection.from_posterior_model_metadata(_METADATA, _pin(2000.0)).prior
     assert "luminosity_distance_max" not in prior
     assert np.isclose(prior["luminosity_distance"].maximum, 2000.0)
-    with pytest.raises(ValueError, match="pin log_luminosity_distance_max"):
+    with pytest.raises(ValueError, match="pin luminosity_distance_max"):
         Injection.from_posterior_model_metadata(_METADATA)
 
 
@@ -428,15 +453,15 @@ def _completed_args(tmp_path, monkeypatch, pins=None):
 def test_dingo_pipe_requires_the_bound_pinned_in_the_trained_range(
     tmp_path, monkeypatch
 ):
-    with pytest.raises(ValueError, match="pin log_luminosity_distance_max"):
+    with pytest.raises(ValueError, match="pin luminosity_distance_max"):
         _completed_args(tmp_path, monkeypatch)
-    pins = f"{{log_luminosity_distance_max: {np.log(3e4)}}}"
+    pins = "{luminosity_distance_max: 3e4}"
     with pytest.raises(ValueError, match="outside the trained range"):
         _completed_args(tmp_path, monkeypatch, pins)
 
 
 def test_dingo_pipe_completes_the_prior_at_the_pinned_bound(tmp_path, monkeypatch):
-    pins = f"{{log_luminosity_distance_max: {np.log(2000.0)}}}"
+    pins = "{luminosity_distance_max: 2000.0}"
     args = _completed_args(tmp_path, monkeypatch, pins)
     prior = PriorDict(convert_prior_string_input(args.prior_dict))
     assert "luminosity_distance_max" not in prior

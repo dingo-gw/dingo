@@ -197,7 +197,7 @@ def test_transformer_training_path_builder_to_loss(
     assert np.array_equal(position[:, 2], expected)
 
     autocomplete_model_kwargs(train_settings["model"], wfd[0])
-    assert train_settings["model"].get("num_context_parameters", 0) == len(context)
+    assert train_settings["model"]["num_context_parameters"] == len(context)
     assert train_settings["model"]["posterior_kwargs"]["context_dim"] == 16 + len(
         context
     )
@@ -367,7 +367,26 @@ def test_distance_bound_conditioning(tmp_path):
 def test_distance_bound_requires_its_context_parameter(tmp_path):
     data_settings = _distance_bound_settings()
     del data_settings["context_parameters"]
-    with pytest.raises(ValueError, match="add log_luminosity_distance_max"):
+    with pytest.raises(ValueError, match="or log_luminosity_distance_max"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_distance_bound_can_be_conditioned_on_without_the_logarithm(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["context_parameters"] = ["luminosity_distance_max"]
+    wfd = _toy_waveform_dataset(num_samples=20)
+    set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "asds.hdf5"))
+    assert wfd[0][-1].shape == (1,)
+
+
+def test_context_parameters_must_be_produced(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["context_parameters"].append("log_foo")
+    with pytest.raises(ValueError, match=r"\['log_foo'\] are not produced"):
         set_train_transforms(
             _toy_waveform_dataset(),
             data_settings,

@@ -36,6 +36,9 @@ from dingo.gw.transforms.waveform_transforms import DecimateAll
 # when mode_list is not given (LAL exposes no API to query an approximant's mode content)
 DEFAULT_ELL_MAX = {
     "IMRPhenomXPHM": 4,
+    # Through the DFT only: dingo's individual-mode route does not reproduce
+    # IMRPhenomXPNR's polarizations (mismatch ~1e-3), so it is not enabled for it.
+    "IMRPhenomXPNR": 4,
     "SEOBNRv5PHM": 4,
     "NRSur7dq4": 4,
 }
@@ -385,10 +388,11 @@ class WaveformGenerator:
                 Distance: one of (luminosity_distance, redshift, comoving_distance)
                 Inclination: theta_jn
                 Reference phase: phase
-                Geocentric time: geocent_time (GPS time)
-            The following parameters are not required:
+            The following parameters are not required, and are ignored if present:
                 Sky location: ra, dec,
-                Polarization angle: psi
+                Polarization angle: psi,
+                Geocentric time: geocent_time (the coalescence is returned at t = 0;
+                    the time shift is applied in ProjectOntoDetectors)
             Units:
                 Masses should be given in units of solar masses.
                 Distance should be given in megaparsecs (Mpc).
@@ -1091,6 +1095,9 @@ class WaveformGenerator:
         """
         # TD approximants that are implemented in J frame. Currently tested for:
         #   101: IMRPhenomXPHM
+        # IMRPhenomXPNR (118) is deliberately left out: built from its modes this
+        # way, the sum of its m-components differs from its polarizations by a
+        # mismatch of ~1e-3, so it uses the DFT phase decomposition only.
         if self.approximant in [101]:
             parameters_lal_fd_modes = self._convert_parameters(
                 {**parameters, "f_ref": self.f_ref},

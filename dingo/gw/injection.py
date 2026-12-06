@@ -9,8 +9,8 @@ from dingo.gw.domains import (
 )
 from dingo.gw.domains import build_domain, build_domain_from_model_metadata
 from dingo.gw.frequency_updates import resolve_frequency_bounds
-from dingo.gw.gwutils import get_extrinsic_prior_dict
-from dingo.gw.prior import build_prior_with_defaults, split_off_extrinsic_parameters
+from dingo.gw.gwutils import prior_from_model_metadata
+from dingo.gw.prior import split_off_extrinsic_parameters
 from dingo.gw.transforms import (
     GetDetectorTimes,
     ProjectOntoDetectors,
@@ -407,17 +407,10 @@ class Injection(GWSignal):
             Dict which you can get via PosteriorModel.metadata
         fixed_context_parameters : dict, optional
             Pinned context parameters of the analysis, for a model whose prior
-            depends on them (see `get_extrinsic_prior_dict`).
+            depends on them (see `prior_from_model_metadata`).
         """
-        intrinsic_prior = metadata["dataset_settings"]["intrinsic_prior"]
-        extrinsic_prior = get_extrinsic_prior_dict(
-            metadata["train_settings"]["data"]["extrinsic_prior"],
-            fixed_context_parameters or {},
-        )
-        prior = build_prior_with_defaults({**intrinsic_prior, **extrinsic_prior})
-
         return cls(
-            prior=prior,
+            prior=prior_from_model_metadata(metadata, fixed_context_parameters or {}),
             wfg_kwargs=metadata["dataset_settings"]["waveform_generator"],
             wfg_domain=build_domain(metadata["dataset_settings"]["domain"]),
             data_domain=build_domain_from_model_metadata(metadata),
@@ -461,6 +454,7 @@ class Injection(GWSignal):
             self.whiten = False
 
         data = {}
+        h = {}
         for ifo, s in signal["waveform"].items():
             noise = (
                 (np.random.randn(len(s)) + 1j * np.random.randn(len(s)))
@@ -469,8 +463,10 @@ class Injection(GWSignal):
             )
             d = s + noise
             data[ifo] = self.data_domain.update_data(d, low_value=0.0)
+            h[ifo] = s
 
         signal["waveform"] = data
+        signal["h"] = h
         return signal
 
     def random_injection(self):

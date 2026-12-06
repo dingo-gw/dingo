@@ -624,6 +624,16 @@ def create_parser(top_level=True, usage=None):
         ),
     )
     injection_parser.add(
+        "--injection-waveform-generator",
+        default=None,
+        type=nonestr,
+        help=(
+            "Waveform generator class to use for injections. If None, use the "
+            "analysis waveform generator. Construction arguments can be passed "
+            "via --injection-waveform-generator-constructor-dict."
+        ),
+    )
+    injection_parser.add(
         "--injection-waveform-generator-constructor-dict",
         default=None,
         type=nonestr,
@@ -1559,9 +1569,9 @@ def create_parser(top_level=True, usage=None):
         "single-network models conditioned on context parameters (single-step "
         "GNPE, e.g. binary neutron stars): proxy entries parameterize the data "
         "preparation (chirp-mass heterodyning), and all pinned values are "
-        "recorded with the samples. A model whose prior is truncated at a context "
-        "parameter takes its natural logarithm, e.g. "
-        "{log_luminosity_distance_max: 7.6} for a bound of 2000 Mpc.",
+        "recorded in the settings of the result. A model whose luminosity-distance prior is "
+        "truncated at luminosity_distance_max takes that bound in Mpc, e.g. "
+        "{luminosity_distance_max: 2000}.",
     )
     sampler_parser.add(
         "--chirp-mass-scan",
@@ -1584,9 +1594,10 @@ def create_parser(top_level=True, usage=None):
     )
     sampler_parser.add(
         "--num-gnpe-iterations",
-        type=int,
+        type=noneint,
         default=30,
-        help="Number of GNPE iterations to perform when using a GNPE model. Default 30.",
+        help="Number of GNPE iterations to perform when using a GNPE model. Default 30. "
+        "May be None for non-GNPE models, which ignore this setting.",
     )
     sampler_parser.add(
         "--num-samples",
