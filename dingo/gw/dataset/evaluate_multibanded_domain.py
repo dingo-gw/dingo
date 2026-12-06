@@ -108,7 +108,10 @@ def _evaluate_multibanding_main(
             )
 
     mismatches = np.concatenate(list(mismatches.values()))
-    print_mismatch_stats(mismatches, num_samples)
+    # Failed waveforms are dropped, so there can be fewer rows than num_samples.
+    print_mismatch_stats(
+        mismatches, len(parameters), settings, chirp_mass_proxy_offset
+    )
 
 
 def parse_args():

@@ -240,13 +240,25 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
         ----------
         new_settings : dict
             Settings dictionary. Keys must either be the keys contained in domain_dict, or
-            a subset of ["f_min", "f_max"].
+            a subset of ["f_min", "f_max"]. A domain dict without
+            bin_averaged_time_shifts is read with the default, True.
         """
         if set(new_settings.keys()).issubset(["f_min", "f_max"]):
             self._set_new_range(**new_settings)
-        elif set(new_settings.keys()) == self.domain_dict.keys():
+        elif {"bin_averaged_time_shifts", *new_settings} == self.domain_dict.keys():
+            # Domain dicts written before bin_averaged_time_shifts existed lack the key.
+            new_settings = {"bin_averaged_time_shifts": True, **new_settings}
             if new_settings == self.domain_dict:
                 return
+            if (
+                new_settings["bin_averaged_time_shifts"]
+                != self.bin_averaged_time_shifts
+            ):
+                raise ValueError(
+                    f"Can't update a domain with bin_averaged_time_shifts = "
+                    f"{self.bin_averaged_time_shifts} to one with "
+                    f"{new_settings['bin_averaged_time_shifts']}."
+                )
             self._set_new_range(
                 f_min=new_settings["base_domain"]["f_min"],
                 f_max=new_settings["base_domain"]["f_max"],
@@ -426,12 +438,7 @@ class MultibandedFrequencyDomain(BaseFrequencyDomain):
             "nodes": self.nodes.tolist(),
             "delta_f_initial": self._delta_f_bands[0].item(),
             "base_domain": self.base_domain.domain_dict,
-            # Written only when False, so that default domains serialize as before.
-            **(
-                {}
-                if self.bin_averaged_time_shifts
-                else {"bin_averaged_time_shifts": False}
-            ),
+            "bin_averaged_time_shifts": self.bin_averaged_time_shifts,
         }
 
 

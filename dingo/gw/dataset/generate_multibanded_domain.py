@@ -36,8 +36,10 @@ from scipy.interpolate import interp1d
 from scipy.ndimage import grey_opening
 
 from dingo.gw.dataset._multibanded_domain_utils import (
+    EARTH_CROSSING_TIME,
     build_extreme_prior,
     heterodyne_polarizations,
+    median_mismatch_per_case,
     print_mismatch_stats,
     time_shift_polarizations,
 )
@@ -685,8 +687,13 @@ def generate_multibanded_domain_settings(
     num_processes : int
         Number of parallel processes for waveform generation. Default: 1.
     delta_f_max_time_shift : float
-        Maximum permitted frequency bin width (Hz) set by time-shift requirements.
-        Controls the global upper bound on the decimation factor. Default: 2.0.
+        Maximum permitted frequency bin width (Hz). A time shift dt turns the phase by
+        delta_f * dt cycles across a bin of width delta_f, which the decimation of
+        data averages over. The default, 2.0, allows a quarter of a cycle at the
+        largest shift of the default time prior, 0.121 s, where the average reduces
+        the signal amplitude in the widest bins by 10%. For another time prior, a
+        quarter of a cycle is 0.25 / (max(|geocent_time_min|, |geocent_time_max|) +
+        0.021 s); the tool prints this value.
     decimation_factors : np.ndarray, optional
         Decimation factors to evaluate. Default: ``2 ** np.arange(8)``.
     initial_threshold : float
@@ -750,6 +757,15 @@ def generate_multibanded_domain_settings(
     for k, v in prior.items():
         print(f"  {k}: {v}")
 
+    # The largest time shift (time_shift_polarizations).
+    dt_max = max(abs(geocent_time_min), abs(geocent_time_max)) + EARTH_CROSSING_TIME
+    print(
+        f"\nBins are at most {delta_f_max_time_shift} Hz wide "
+        f"(delta_f_max_time_shift). The largest time shift, {dt_max:.3f} s, turns the "
+        f"phase by {delta_f_max_time_shift * dt_max:.2f} cycles across a bin of that "
+        f"width; a quarter of a cycle corresponds to {0.25 / dt_max:.2f} Hz."
+    )
+
     print(f"\nGenerating {num_samples} waveforms at 2x resolution...")
     (
         ufd,
@@ -767,10 +783,6 @@ def generate_multibanded_domain_settings(
         chirp_mass_proxy_offset,
         geocent_time_min,
         geocent_time_max,
-    )
-
-    two_sided = chirp_mass_proxy_offset != 0 and "phase_heterodyning" in settings.get(
-        "compression", {}
     )
 
     print("Computing waveform differences per decimation factor...")
@@ -805,14 +817,14 @@ def generate_multibanded_domain_settings(
             min_mfd_bins_per_band=min_mfd_bins_per_band,
         )
         mis = _compute_mismatches(polarizations, ufd, m, asd)
-        # Rows alternate between the two ends of the time prior (in pairs) and, with
-        # a chirp-mass offset, between the two sides of the kernel (by single rows).
-        # The target must hold in the worst of these cases, not on the mixture.
-        per_pol = mis.reshape(-1, num_samples)
-        rows = np.arange(num_samples)
-        case = rows % 4 if two_sided else rows // 2 % 2
-        med = max(np.median(per_pol[:, case == c]) for c in np.unique(case))
-        return m, mis, float(med)
+        # The target must hold at the worse end of the time prior and, with a
+        # chirp-mass offset, on the worse side of the kernel.
+        med = max(
+            median_mismatch_per_case(
+                mis, num_samples, settings, chirp_mass_proxy_offset
+            ).values()
+        )
+        return m, mis, med
 
     def _log(label: str, t: float, med: float, m: MultibandedFrequencyDomain) -> None:
         comp = len(ufd()[ufd.frequency_mask]) / len(m())
@@ -934,7 +946,9 @@ def generate_multibanded_domain_settings(
     print(
         f"  Compression    : {len(ufd()[ufd.frequency_mask]) / len(mfd_final()):.2f}x"
     )
-    print_mismatch_stats(mismatches_final, num_samples)
+    print_mismatch_stats(
+        mismatches_final, num_samples, settings, chirp_mass_proxy_offset
+    )
 
     output_settings = deepcopy(settings)
     output_settings["domain"] = {
@@ -985,6 +999,18 @@ def parse_args():
         type=int,
         default=1,
         help="Number of parallel processes for waveform generation.",
+    )
+    parser.add_argument(
+        "--delta_f_max_time_shift",
+        "--delta-f-max-time-shift",
+        type=float,
+        default=2.0,
+        help="Maximum frequency bin width (Hz). A time shift dt turns the phase by "
+        "delta_f * dt cycles across a bin of width delta_f. The default allows a "
+        "quarter of a cycle at the largest shift of the default time prior (0.121 s), "
+        "which reduces the signal amplitude in the widest bins by 10%%. For another "
+        "time prior, a quarter of a cycle is 0.25 / (max(|geocent_time_min|, "
+        "|geocent_time_max|) + 0.021 s); the tool prints this value.",
     )
     parser.add_argument(
         "--token_size",
@@ -1038,6 +1064,7 @@ def main() -> None:
         num_samples=args.num_samples,
         target_median_mismatch=args.target_median_mismatch,
         num_processes=args.num_processes,
+        delta_f_max_time_shift=args.delta_f_max_time_shift,
         token_size=args.token_size,
         difference_over_full_window=args.difference_over_full_window,
         chirp_mass_proxy_offset=args.chirp_mass_proxy_offset,

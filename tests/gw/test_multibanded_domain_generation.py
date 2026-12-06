@@ -732,6 +732,32 @@ def test_heterodyned_waveforms_decimate_further(tmp_path):
     assert bins_het <= bins_het_offset < bins_plain
 
 
+def test_median_mismatch_per_case():
+    """The median is taken separately at each end of the time prior (rows alternate in
+    pairs) and, with a chirp-mass offset, on each side of the kernel (single rows)."""
+    from dingo.gw.dataset._multibanded_domain_utils import median_mismatch_per_case
+
+    rows = np.arange(8)
+    # 1 at the upper end, 2 at the lower end, plus 0.5 at the negative offset.
+    one_polarization = np.where(rows // 2 % 2 == 0, 1.0, 2.0) + 0.5 * (rows % 2)
+    mismatches = np.tile(one_polarization, 2)
+    heterodyned = {"compression": {"phase_heterodyning": {"order": 0}}}
+    assert median_mismatch_per_case(mismatches, 8, heterodyned) == {
+        "upper end of the time prior": 1.25,
+        "lower end of the time prior": 2.25,
+    }
+    assert median_mismatch_per_case(mismatches, 8, heterodyned, 0.005) == {
+        "upper end of the time prior, chirp mass + offset": 1.0,
+        "upper end of the time prior, chirp mass - offset": 1.5,
+        "lower end of the time prior, chirp mass + offset": 2.0,
+        "lower end of the time prior, chirp mass - offset": 2.5,
+    }
+    # Two rows are both at the upper end.
+    assert list(median_mismatch_per_case(mismatches[:2], 2, {})) == [
+        "upper end of the time prior"
+    ]
+
+
 def test_alternating_offset_covers_both_kernel_edges(tmp_path, monkeypatch):
     """The bands must serve a proxy on either side of the true chirp mass. The residual
     oscillation differs between the two sides (the offset term of the phase adds to or

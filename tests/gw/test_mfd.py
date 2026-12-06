@@ -199,9 +199,18 @@ def test_mfd_time_shift_bin_average(mfd):
     assert not np.allclose(shifted, expected, rtol=1e-3)
     # time_translate_signal applies the factor; time_translate_data does not.
     assert np.allclose(mfd.time_translate_signal(ones, dt), expected)
-    # The default is not written to the settings; False round-trips.
-    assert mfd.bin_averaged_time_shifts
-    assert "bin_averaged_time_shifts" not in mfd.domain_dict
+    # The setting is always written, and round-trips.
+    assert mfd.domain_dict["bin_averaged_time_shifts"] is True
     off = build_domain({**mfd.domain_dict, "bin_averaged_time_shifts": False})
     assert build_domain(off.domain_dict).bin_averaged_time_shifts is False
     assert np.array_equal(off.time_translate_signal(ones, dt), shifted)
+    # update() reads a domain dict without the setting (an older file) as True, and
+    # names the setting when the two domains differ in it.
+    old_dict = {
+        k: v for k, v in mfd.domain_dict.items() if k != "bin_averaged_time_shifts"
+    }
+    mfd.update(old_dict)
+    with pytest.raises(ValueError, match="bin_averaged_time_shifts"):
+        off.update(old_dict)
+    with pytest.raises(ValueError, match="bin_averaged_time_shifts"):
+        mfd.update(off.domain_dict)
