@@ -197,7 +197,7 @@ def test_transformer_training_path_builder_to_loss(
     assert np.array_equal(position[:, 2], expected)
 
     autocomplete_model_kwargs(train_settings["model"], wfd[0])
-    assert train_settings["model"].get("num_context_parameters", 0) == len(context)
+    assert train_settings["model"]["num_context_parameters"] == len(context)
     assert train_settings["model"]["posterior_kwargs"]["context_dim"] == 16 + len(
         context
     )

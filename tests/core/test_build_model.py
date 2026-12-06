@@ -73,7 +73,7 @@ def test_autocomplete_model_kwargs_without_gnpe_proxies():
 
     assert model_kwargs["embedding_kwargs"]["input_dims"] == [2, 3, 20]
     assert model_kwargs["posterior_kwargs"]["input_dim"] == 4
-    assert "num_context_parameters" not in model_kwargs
+    assert model_kwargs["num_context_parameters"] == 0
     # context_dim == embedding output_dim.
     assert model_kwargs["posterior_kwargs"]["context_dim"] == 8
 
@@ -88,6 +88,24 @@ def test_autocomplete_model_kwargs_with_gnpe_proxies():
     assert model_kwargs["num_context_parameters"] == 2
     # context_dim == output_dim + gnpe_proxy_dim == 8 + 2.
     assert model_kwargs["posterior_kwargs"]["context_dim"] == 10
+
+
+def test_autocomplete_model_kwargs_overwrites_num_context_parameters():
+    """num_context_parameters is set on every call, like context_dim. A settings file
+    derived from an earlier run's metadata carries the key; reused for data without
+    context parameters, the two would otherwise disagree and the network would slice
+    off its only data input."""
+    model_kwargs = {
+        "embedding_kwargs": {"output_dim": 8},
+        "posterior_kwargs": {},
+        "num_context_parameters": 2,  # left over from an earlier GNPE run
+    }
+    autocomplete_model_kwargs(
+        model_kwargs, data_sample=[np.zeros(4), np.zeros((2, 3, 20))]
+    )
+
+    assert model_kwargs["num_context_parameters"] == 0
+    assert model_kwargs["posterior_kwargs"]["context_dim"] == 8
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +281,7 @@ def test_autocomplete_resnet_without_gnpe_has_no_context_parameters():
     model_kwargs = _make_resnet_model_kwargs()
     data_sample = _make_data_sample()  # only 2 elements, no GNPE proxies
     autocomplete_model_kwargs(model_kwargs, data_sample)
-    assert "num_context_parameters" not in model_kwargs
+    assert model_kwargs["num_context_parameters"] == 0
 
 
 def test_autocomplete_resnet_with_gnpe_sets_context_parameters():
