@@ -22,6 +22,7 @@ from bilby.gw.prior import BBHPriorDict
 
 from dingo.core.inference.composer import ChainComposer
 from dingo.core.inference.steps import SampleTableFactor
+from dingo.gw.gwutils import log_context_parameters
 from dingo.gw.inference.context import GWSamplerContext
 from dingo.gw.inference.sampler import single_network_steps
 from dingo.gw.transforms import chirp_prior_conditioning_settings
@@ -122,7 +123,8 @@ def chirp_mass_scan(
         )
     pins = dict(fixed_context_parameters or {})
     pins.pop("chirp_mass_proxy", None)
-    expected = set(context_parameters) - {"chirp_mass_proxy"}
+    logs = log_context_parameters(data_settings)
+    expected = {logs.get(p, p) for p in context_parameters} - {"chirp_mass_proxy"}
     if set(pins) != expected:
         raise ValueError(
             f"The scan fills chirp_mass_proxy; provide fixed_context_parameters "
@@ -133,6 +135,9 @@ def chirp_mass_scan(
     grid = chirp_mass_scan_grid(metadata, overlap_factor)
 
     context = GWSamplerContext.from_model(model, event_data, event_metadata, pins)
+    # The network is given ln X for a pinned X.
+    for log_x, x in logs.items():
+        pins[log_x] = np.log(pins.pop(x))
     # The same chain as `from_model` builds, rooted here in the grid table.
     tail_steps = single_network_steps(model, context.prior)
     # Sweep the grid in blocks: a fixed table roots the chain and the flow draws

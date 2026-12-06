@@ -2,7 +2,6 @@
 import configparser
 import glob
 import importlib
-import math
 import os
 import re
 import subprocess
@@ -365,7 +364,7 @@ class Dingo(Pipeline):
         )
         if "luminosity_distance" in bounds:
             d_max = meta["priors"]["luminosity distance"]["maximum"]
-            pin = f"log_{bounds['luminosity_distance']}: {math.log(d_max)}"
+            pin = f"{bounds['luminosity_distance']}: {d_max}"
             networks = {**networks, "fixed context parameters": "{" + pin + "}"}
         meta["networks"] = networks
 

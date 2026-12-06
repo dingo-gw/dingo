@@ -1559,9 +1559,9 @@ def create_parser(top_level=True, usage=None):
         "single-network models conditioned on context parameters (single-step "
         "GNPE, e.g. binary neutron stars): proxy entries parameterize the data "
         "preparation (chirp-mass heterodyning), and all pinned values are "
-        "recorded with the samples. A model whose prior is truncated at a context "
-        "parameter takes its natural logarithm, e.g. "
-        "{log_luminosity_distance_max: 7.6} for a bound of 2000 Mpc.",
+        "recorded with the samples. A model whose luminosity-distance prior is "
+        "truncated at luminosity_distance_max takes that bound in Mpc, e.g. "
+        "{luminosity_distance_max: 2000}.",
     )
     sampler_parser.add(
         "--chirp-mass-scan",

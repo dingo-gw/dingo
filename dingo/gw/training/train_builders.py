@@ -15,6 +15,7 @@ from dingo.gw.noise.asd_dataset import ASDDataset
 from dingo.gw.prior import default_inference_parameters
 from dingo.gw.SVD import SVDBasis
 from dingo.gw.transforms import (
+    AddLogParameters,
     AddWhiteNoiseComplex,
     CropMaskStrainRandom,
     GetDetectorTimes,
@@ -136,10 +137,21 @@ def set_train_transforms(
     ref_time = data_settings["ref_time"]
 
     # Build transforms.
-    sample_extrinsic_parameters = SampleExtrinsicParameters(
-        extrinsic_prior_dict, data_settings.get("context_parameters") or []
-    )
+    sample_extrinsic_parameters = SampleExtrinsicParameters(extrinsic_prior_dict)
     transforms = [sample_extrinsic_parameters, GetDetectorTimes(ifo_list, ref_time)]
+    logs = log_context_parameters(data_settings)
+    if logs:
+        transforms.append(AddLogParameters(list(logs.values())))
+    # A parameter drawn below a parameter X is learned conditional on X.
+    conditioned_on = [
+        logs.get(p, p) for p in data_settings.get("context_parameters") or []
+    ]
+    for x in sample_extrinsic_parameters.prior.bounds.values():
+        if x not in conditioned_on:
+            raise ValueError(
+                f"A prior is truncated at {x}: add {x} or log_{x} to "
+                "context_parameters."
+            )
 
     extra_context_parameters = []
     if "gnpe_time_shifts" in data_settings:
@@ -187,6 +199,21 @@ def set_train_transforms(
             "Tokenization with random_strain_cropping is not supported: a tokenized "
             "network learns variable frequency ranges through token masking; use "
             "tokenization.mask_frequency_range instead."
+        )
+
+    # The transforms up to this point must produce every context parameter.
+    sample = torchvision.transforms.Compose(transforms)(
+        {"parameters": wfd.parameters.iloc[0].to_dict()}
+    )
+    missing = [
+        p
+        for p in data_settings["context_parameters"]
+        if p not in {**sample["parameters"], **sample["extrinsic_parameters"]}
+    ]
+    if missing:
+        raise ValueError(
+            f"The context parameters {missing} are not produced by the training "
+            "transforms."
         )
 
     # If the standardization factors have already been set, use those. Otherwise,

@@ -272,6 +272,50 @@ def insert_named_maxima(
     return settings, bounds
 
 
+def insert_pinned_maxima(prior_settings: dict, fixed_context_parameters: dict) -> dict:
+    """
+    Insert the pinned bounds of an analysis into the prior settings.
+
+    Training draws a parameter X that a prior names as its maximum (see
+    `insert_named_maxima`). An analysis pins X: the prior is then truncated at the
+    pinned value, and X is no longer a parameter. Settings without a named maximum
+    are returned unchanged.
+
+    Parameters
+    ----------
+    prior_settings : dict
+        Prior settings, as strings.
+    fixed_context_parameters : dict
+        The pinned context parameters of the analysis.
+
+    Returns
+    -------
+    dict
+        A copy of the settings with the pinned value in place of each name X,
+        without X.
+
+    Raises
+    ------
+    ValueError
+        If X is not pinned, or is pinned outside the range of its prior.
+    """
+    values = {}
+    for x in insert_named_maxima(prior_settings)[1].values():
+        if x not in fixed_context_parameters:
+            raise ValueError(
+                f"A prior is truncated at {x}: pin {x} in the fixed context parameters."
+            )
+        values[x] = float(fixed_context_parameters[x])
+        x_prior = PriorDict({x: prior_settings[x]})[x]
+        if not x_prior.minimum <= values[x] <= x_prior.maximum:
+            raise ValueError(
+                f"The pinned {x} = {values[x]:.6g} is outside the trained range "
+                f"[{x_prior.minimum}, {x_prior.maximum}]."
+            )
+    settings, _ = insert_named_maxima(prior_settings, values)
+    return {k: v for k, v in settings.items() if k not in values}
+
+
 def build_prior_with_defaults(prior_settings: Dict[str, str]):
     """
     Generate BBHPriorDict based on dictionary of prior settings,

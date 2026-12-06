@@ -367,7 +367,31 @@ def test_distance_bound_conditioning(tmp_path):
 def test_distance_bound_requires_its_context_parameter(tmp_path):
     data_settings = _distance_bound_settings()
     del data_settings["context_parameters"]
-    with pytest.raises(ValueError, match="add log_luminosity_distance_max"):
+    with pytest.raises(ValueError, match="or log_luminosity_distance_max"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+@pytest.mark.parametrize(
+    "context_parameters", [["luminosity_distance_max"], ["log_luminosity_distance_max"]]
+)
+def test_distance_bound_is_conditioned_on_directly_or_through_its_logarithm(
+    tmp_path, context_parameters
+):
+    data_settings = _distance_bound_settings()
+    data_settings["context_parameters"] = context_parameters
+    wfd = _toy_waveform_dataset(num_samples=20)
+    set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "asds.hdf5"))
+    assert wfd[0][-1].shape == (1,)
+
+
+def test_context_parameters_must_be_produced(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["context_parameters"].append("log_foo")
+    with pytest.raises(ValueError, match=r"\['log_foo'\] are not produced"):
         set_train_transforms(
             _toy_waveform_dataset(),
             data_settings,

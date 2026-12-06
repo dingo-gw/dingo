@@ -27,9 +27,8 @@ from dingo.gw.frequency_updates import (
     check_detector_update,
     resolve_frequency_bounds,
 )
-from dingo.gw.gwutils import get_extrinsic_prior_dict
+from dingo.gw.gwutils import prior_from_model_metadata
 from dingo.gw.likelihood import StationaryGaussianGWLikelihood
-from dingo.gw.prior import build_prior_with_defaults
 from dingo.gw.transforms import (
     DecimateWaveformsAndASDS,
     chirp_prior_conditioning_settings,
@@ -525,19 +524,14 @@ class GWSamplerContext:
         (intrinsic + extrinsic priors with Dingo defaults).
 
         This is the prior fixed at training time, at the pinned context parameters
-        if the metadata record any (`get_extrinsic_prior_dict`). Importance-sampling
+        if the metadata record any (`prior_from_model_metadata`). Importance-sampling
         prior-bound updates and the time / phase split-off for marginalized networks are
         applied downstream (they depend on the evolving analysis state), not here.
         """
         if self._prior is None:
-            data_settings = self.model_metadata["train_settings"]["data"]
-            intrinsic_prior = self.model_metadata["dataset_settings"]["intrinsic_prior"]
-            extrinsic_prior = get_extrinsic_prior_dict(
-                data_settings["extrinsic_prior"],
+            self._prior = prior_from_model_metadata(
+                self.model_metadata,
                 self.model_metadata.get("fixed_context_parameters", {}),
-            )
-            self._prior = build_prior_with_defaults(
-                {**intrinsic_prior, **extrinsic_prior}
             )
         return self._prior
 

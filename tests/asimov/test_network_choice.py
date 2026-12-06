@@ -183,7 +183,6 @@ BOUNDED_EXTRINSIC_PRIOR = {
 def test_network_with_distance_bound_gets_the_bound_pinned(valid_and_invalid_paths, tmp_path):
     """A network whose distance prior names its bound covers distances up to the largest
     bound, and is run with the bound pinned at the production's distance maximum."""
-    import math
 
     valid_paths, _ = valid_and_invalid_paths
     bounded = {"model": str(tmp_path / "bounded.pt")}
@@ -197,7 +196,7 @@ def test_network_with_distance_bound_gets_the_bound_pinned(valid_and_invalid_pat
     networks = pipe.production.meta["networks"]
     assert networks["model"] == bounded["model"]
     assert networks["fixed context parameters"] == (
-        f"{{log_luminosity_distance_max: {math.log(1000)}}}"
+        "{luminosity_distance_max: 1000}"
     )
     assert "fixed context parameters" not in bounded
 

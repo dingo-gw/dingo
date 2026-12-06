@@ -5,11 +5,14 @@ from copy import deepcopy
 from scipy.signal.windows import tukey
 from scipy.interpolate import interp1d
 
-from bilby.core.prior import PriorDict
 from bilby.gw.detector import PowerSpectralDensity
 
 from dingo.gw.prior import default_extrinsic_dict
-from dingo.gw.prior import BBHExtrinsicPriorDict, insert_named_maxima
+from dingo.gw.prior import (
+    BBHExtrinsicPriorDict,
+    build_prior_with_defaults,
+    insert_pinned_maxima,
+)
 
 
 def get_window(window_kwargs):
@@ -28,43 +31,76 @@ def get_window(window_kwargs):
         raise NotImplementedError(f"Unknown window type {type}.")
 
 
-def get_extrinsic_prior_dict(extrinsic_prior, fixed_context_parameters=None):
+def get_extrinsic_prior_dict(extrinsic_prior):
     """Build dict for extrinsic prior by starting with
     default_extrinsic_dict, and overwriting every element for which
     extrinsic_prior is not default.
-
-    A prior may name another parameter X as its maximum (see
-    `dingo.gw.prior.insert_named_maxima`). Training draws X, and an analysis pins it
-    through the context parameter log_X. For training, leave `fixed_context_parameters`
-    as None, which keeps the name. For an analysis, pass its pinned context parameters,
-    or an empty dict if there are none: the pinned exp(log_X) then replaces the name,
-    and X is no longer a parameter.
     TODO: Move to dingo.gw.prior.py?"""
     extrinsic_prior_dict = default_extrinsic_dict.copy()
     for k, v in extrinsic_prior.items():
         if not isinstance(v, str) or v.lower() != "default":
             extrinsic_prior_dict[k] = v
-    if fixed_context_parameters is None:
-        return extrinsic_prior_dict
+    return extrinsic_prior_dict
 
-    values = {}
-    for x in insert_named_maxima(extrinsic_prior_dict)[1].values():
-        if f"log_{x}" not in fixed_context_parameters:
-            raise ValueError(
-                f"A prior is truncated at {x}: pin log_{x} in the fixed context "
-                "parameters."
-            )
-        log_x = float(fixed_context_parameters[f"log_{x}"])
-        x_prior = PriorDict({x: extrinsic_prior_dict[x]})[x]
-        # Compared in log space, so that a bound pinned at np.log(minimum) passes.
-        if not np.log(x_prior.minimum) <= log_x <= np.log(x_prior.maximum):
-            raise ValueError(
-                f"The pinned {x} = {np.exp(log_x):.6g} (from log_{x}) is outside the "
-                f"trained range [{x_prior.minimum}, {x_prior.maximum}]."
-            )
-        values[x] = np.exp(log_x)
-    extrinsic_prior_dict, _ = insert_named_maxima(extrinsic_prior_dict, values)
-    return {k: v for k, v in extrinsic_prior_dict.items() if k not in values}
+
+def log_context_parameters(data_settings: dict) -> dict:
+    """
+    Return the context parameters that are logarithms, with their parameters.
+
+    A context parameter log_X, where X is a parameter of the extrinsic prior, is the
+    logarithm of X. Training computes it from the drawn X (`AddLogParameters`). An
+    analysis pins X, and the network is given ln X.
+
+    Parameters
+    ----------
+    data_settings : dict
+        The data settings of a model, with `extrinsic_prior` and `context_parameters`.
+
+    Returns
+    -------
+    dict
+        {log_X: X}, e.g. {"log_luminosity_distance_max": "luminosity_distance_max"}.
+    """
+    extrinsic_prior = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
+    return {
+        p: p[4:]
+        for p in data_settings.get("context_parameters") or []
+        if p.startswith("log_") and p[4:] in extrinsic_prior
+    }
+
+
+def prior_from_model_metadata(metadata: dict, fixed_context_parameters: dict):
+    """
+    Build the prior of an analysis with a model.
+
+    The prior combines the intrinsic prior of the model's waveform dataset with the
+    extrinsic prior of its training settings, completed with the default extrinsic
+    prior. A bound that training draws is set to its pinned value (see
+    `dingo.gw.prior.insert_pinned_maxima`).
+
+    Parameters
+    ----------
+    metadata : dict
+        Model metadata, with `dataset_settings` and `train_settings`.
+    fixed_context_parameters : dict
+        The pinned context parameters of the analysis; empty if there are none.
+
+    Returns
+    -------
+    BBHPriorDict
+        The prior.
+
+    Raises
+    ------
+    ValueError
+        If a bound that training draws is not pinned, or is pinned outside its range.
+    """
+    intrinsic_prior = metadata["dataset_settings"]["intrinsic_prior"]
+    extrinsic_prior = insert_pinned_maxima(
+        get_extrinsic_prior_dict(metadata["train_settings"]["data"]["extrinsic_prior"]),
+        fixed_context_parameters,
+    )
+    return build_prior_with_defaults({**intrinsic_prior, **extrinsic_prior})
 
 
 def get_mismatch(a, b, domain, asd_file=None):
