@@ -58,19 +58,19 @@ URL_DIRECTORY = {
         "https://gwosc.org/timeline/segments/O3b_16KHZ_R1/V1_BURST_CAT2/1256655618/1269363618/",
     ],
     "O4a_H1": [
-        "https://gwosc.org/timeline/segments/O4a_16KHZ_R1/H1_BURST_CAT2/1368195220/1389456018/"
+        "https://gwosc.org/timeline/segments/O4a_16KHZ_R1/H1_BURST_CAT2/1368975618/1389456018/"
     ],
     "O4a_L1": [
-        "https://gwosc.org/timeline/segments/O4a_16KHZ_R1/L1_BURST_CAT2/1368195220/1389456018/"
+        "https://gwosc.org/timeline/segments/O4a_16KHZ_R1/L1_BURST_CAT2/1368975618/1389456018/"
     ],
     "O4b_H1": [
-        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/H1_BURST_CAT2/1396417050/1422118818/"
+        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/H1_BURST_CAT2/1396792818/1422118818/"
     ],
     "O4b_L1": [
-        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/L1_BURST_CAT2/1396417050/1422118818/"
+        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/L1_BURST_CAT2/1396792818/1422118818/"
     ],
     "O4b_V1": [
-        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/V1_BURST_CAT2/1396417050/1422118818/"
+        "https://gwosc.org/timeline/segments/O4b_16KHZ_R1/V1_BURST_CAT2/1396792818/1422118818/"
     ],
 }
 
