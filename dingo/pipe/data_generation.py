@@ -22,7 +22,6 @@ import numpy as np
 from dingo.core.posterior_models.build_model import build_model_from_kwargs
 from dingo.gw.data.event_dataset import EventDataset
 from dingo.gw.domains import UniformFrequencyDomain, build_domain_from_model_metadata
-from dingo.gw.frequency_updates import check_importance_sampling_frequency_range
 from dingo.gw.injection import Injection
 from dingo.gw.gwutils import detect_asd_notches, parse_psd_notch_dict
 from dingo.gw.noise.asd_dataset import HIGH_ASD_VALUE
@@ -364,18 +363,12 @@ class DataGenerationInput(BilbyDataGenerationInput):
             model = build_model_from_kwargs(
                 filename=self.model, device="cpu", load_training_info=False
             )
+        # The saved grid: the network's band, extended to a wider requested range.
+        # Importance-sampling data may stop below it, at their Nyquist frequency.
         domain = build_domain_from_model_metadata(model.metadata, base=True)
         assert isinstance(domain, UniformFrequencyDomain)
         f_max = max(domain.f_max, max(self.maximum_frequency_dict.values()))
         if self.importance_sampling:
-            check_importance_sampling_frequency_range(
-                model.metadata,
-                self.minimum_frequency_dict,
-                self.maximum_frequency_dict,
-                sampling_frequency=self.sampling_frequency,
-                detectors=self.detectors,
-            )
-            # IS uses its own data grid; network input still needs the full grid.
             f_max = min(f_max, self.sampling_frequency / 2)
         domain = UniformFrequencyDomain(
             min(domain.f_min, min(self.minimum_frequency_dict.values())),

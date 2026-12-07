@@ -40,6 +40,15 @@ def test_create_parser_builds(monkeypatch):
     assert args.sampling_frequency == 4096
     assert updates["sampling_frequency"] == 1024
 
+    # Simulated noise cannot be regenerated, so the requested rate is not retained.
+    args = SimpleNamespace(**{action.dest: action.default for action in parser._actions})
+    args.sampling_frequency = 1024
+    args.maximum_frequency = 448
+    args.gaussian_noise = True
+    updates, _ = main.fill_in_arguments_from_model(args)
+    assert args.sampling_frequency == 4096
+    assert "sampling_frequency" not in updates
+
 
 def test_create_plot_parser_builds():
     assert create_plot_parser() is not None

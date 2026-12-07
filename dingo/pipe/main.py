@@ -118,11 +118,14 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
     }
 
     changed_args = {}
-    # Cover the network's full band while retaining the requested rate for IS.
+    # Cover the network's full band while retaining the requested rate for IS. Data
+    # that Dingo simulates (Gaussian noise, a Dingo injection) cannot be regenerated
+    # for importance sampling, so there the requested rate is simply replaced.
     requested_sampling_frequency = float(args.sampling_frequency)
     if requested_sampling_frequency < 2 * domain.f_max:
         args.sampling_frequency = 2 ** math.ceil(math.log2(2 * domain.f_max))
-        if args.importance_sample:
+        simulated = args.gaussian_noise or (args.injection and args.dingo_injection)
+        if args.importance_sample and not simulated:
             changed_args["sampling_frequency"] = requested_sampling_frequency
         logger.warning(
             f"Raising network-input sampling frequency from {requested_sampling_frequency} to "
