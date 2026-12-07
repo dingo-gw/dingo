@@ -30,8 +30,8 @@ def test_create_parser_builds(monkeypatch):
         main, "build_model_from_kwargs", lambda **kwargs: SimpleNamespace(metadata=metadata)
     )
     monkeypatch.setattr(
-        main.Injection, "from_posterior_model_metadata",
-        lambda _: SimpleNamespace(prior={"geocent_time": Uniform(-0.1, 0.1)}),
+        main, "prior_from_model_metadata",
+        lambda metadata, pins: {"geocent_time": Uniform(-0.1, 0.1)},
     )
     args = SimpleNamespace(**{action.dest: action.default for action in parser._actions})
     args.sampling_frequency = 1024
