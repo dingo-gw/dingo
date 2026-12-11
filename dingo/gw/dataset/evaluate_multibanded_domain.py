@@ -9,6 +9,7 @@ from dingo.gw.dataset._multibanded_domain_utils import (
     build_extreme_prior,
     heterodyne_polarizations,
     print_mismatch_stats,
+    time_shift_polarizations,
 )
 from dingo.gw.domains import MultibandedFrequencyDomain, build_domain
 from dingo.gw.gwutils import get_mismatch
@@ -21,6 +22,8 @@ def _evaluate_multibanding_main(
     settings_file: str,
     num_samples: int,
     chirp_mass_proxy_offset: float = 0.0,
+    geocent_time_min: float = -0.1,
+    geocent_time_max: float = 0.1,
 ):
     with open(settings_file, "r") as f:
         settings = yaml.safe_load(f)
@@ -71,6 +74,13 @@ def _evaluate_multibanding_main(
     # Generate UFD waveforms, re-using the parameter choices from before.
     polarizations_ufd = generate_waveforms_parallel(waveform_generator_ufd, parameters)
 
+    # The MFD waveforms get the training-path shift, the UFD ones the real-data shift.
+    polarizations_mfd = time_shift_polarizations(
+        polarizations_mfd, domain, geocent_time_min, geocent_time_max
+    )
+    polarizations_ufd = time_shift_polarizations(
+        polarizations_ufd, domain.base_domain, geocent_time_min, geocent_time_max
+    )
     polarizations_mfd = heterodyne_polarizations(
         polarizations_mfd, domain, parameters, settings, chirp_mass_proxy_offset
     )
@@ -98,7 +108,10 @@ def _evaluate_multibanding_main(
             )
 
     mismatches = np.concatenate(list(mismatches.values()))
-    print_mismatch_stats(mismatches, num_samples)
+    # Failed waveforms are dropped, so there can be fewer rows than num_samples.
+    print_mismatch_stats(
+        mismatches, len(parameters), settings, chirp_mass_proxy_offset
+    )
 
 
 def parse_args():
@@ -129,11 +142,31 @@ def parse_args():
         "waveforms at their chirp mass plus or minus this offset (solar masses), "
         "the half-width of the training kernel.",
     )
+    parser.add_argument(
+        "--geocent_time_min",
+        "--geocent-time-min",
+        type=float,
+        default=-0.1,
+        help="Lower bound of the geocent_time prior used in training (s).",
+    )
+    parser.add_argument(
+        "--geocent_time_max",
+        "--geocent-time-max",
+        type=float,
+        default=0.1,
+        help="Upper bound of the geocent_time prior used in training (s). The "
+        "waveforms are shifted to both ends of the prior, plus the light travel time "
+        "to a detector.",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     _evaluate_multibanding_main(
-        args.settings_file, args.num_samples, args.chirp_mass_proxy_offset
+        args.settings_file,
+        args.num_samples,
+        args.chirp_mass_proxy_offset,
+        args.geocent_time_min,
+        args.geocent_time_max,
     )

@@ -43,6 +43,7 @@ from dingo.core.nn.compile_utils import eager_mode
 from dingo.core.utils.backward_compatibility import (
     update_data_config,
     update_model_config,
+    update_model_state_dict,
 )
 from dingo.core.utils.misc import get_version
 from dingo.core.utils.torchutils import get_ddp_module, unwrap_network
@@ -379,7 +380,7 @@ class BasePosteriorModel(ABC):
 
         if device != "meta":
             self.initialize_network()
-            self.network.load_state_dict(d["model_state_dict"])
+            self.network.load_state_dict(update_model_state_dict(d["model_state_dict"]))
 
             self.network_to_device(device)
 
@@ -392,6 +393,16 @@ class BasePosteriorModel(ABC):
                 self.initialize_optimizer_and_scheduler()
                 # load optimizer and scheduler state dict
                 if "optimizer_state_dict" in d:
+                    # map_location=device has put the per-parameter step counters on
+                    # the device, and load_state_dict leaves them where it finds them
+                    # unless the optimizer is fused or capturable. Move them to the CPU
+                    # first, where a new optimizer keeps them: e.g. Adam reads each step
+                    # counter with .item() in every step, which on the GPU is one device
+                    # sync per parameter. A fused optimizer updates them on the device,
+                    # and load_state_dict moves them back there.
+                    for state in d["optimizer_state_dict"]["state"].values():
+                        if torch.is_tensor(state.get("step")):
+                            state["step"] = state["step"].cpu()
                     self.optimizer.load_state_dict(d["optimizer_state_dict"])
                 if "scheduler_state_dict" in d:
                     self.scheduler.load_state_dict(d["scheduler_state_dict"])

@@ -11,6 +11,7 @@ import warnings
 import numpy as np
 import torch
 from bilby.core.prior import PriorDict, Uniform
+from bilby.core.utils import logger
 from bilby.gw.detector import InterferometerList
 from torchvision.transforms import Compose
 from dingo.core.inference.steps import _n_rows
@@ -27,9 +28,8 @@ from dingo.gw.frequency_updates import (
     check_detector_update,
     resolve_frequency_bounds,
 )
-from dingo.gw.gwutils import get_extrinsic_prior_dict
+from dingo.gw.gwutils import prior_from_model_metadata
 from dingo.gw.likelihood import StationaryGaussianGWLikelihood
-from dingo.gw.prior import build_prior_with_defaults
 from dingo.gw.transforms import (
     DecimateWaveformsAndASDS,
     chirp_prior_conditioning_settings,
@@ -351,6 +351,7 @@ class GWSamplerContext:
         model: BasePosteriorModel,
         event_data: dict,
         event_metadata: Optional[dict] = None,
+        fixed_context_parameters: Optional[dict] = None,
     ) -> "GWSamplerContext":
         """Build the context from a model: its own metadata and its device. Data
         preparation is network-bound, so the settings come from `model.metadata`
@@ -368,6 +369,10 @@ class GWSamplerContext:
             The raw event data (strain + ASDs).
         event_metadata : dict, optional
             Per-event metadata.
+        fixed_context_parameters : dict, optional
+            Pinned values of the model's context parameters. They are recorded in
+            the context's metadata under `fixed_context_parameters`, since the prior
+            of the analysis can depend on them (a pinned bound of a prior).
 
         Returns
         -------
@@ -379,8 +384,12 @@ class GWSamplerContext:
                 "cannot be built from it. For the prior/likelihood views, use "
                 "GWSamplerContext.from_model_metadata(model.base_metadata, ...)."
             )
+        metadata = model.metadata
+        if fixed_context_parameters:
+            pins = {k: float(v) for k, v in fixed_context_parameters.items()}
+            metadata = {**metadata, "fixed_context_parameters": pins}
         return cls.from_model_metadata(
-            model.metadata,
+            metadata,
             event_data,
             event_metadata,
             device=model.device,
@@ -515,16 +524,15 @@ class GWSamplerContext:
         """The static prior over all parameters, built once from the model metadata
         (intrinsic + extrinsic priors with Dingo defaults).
 
-        This is the event-independent prior fixed at training time. Importance-sampling
+        This is the prior fixed at training time, at the pinned context parameters
+        if the metadata record any (`prior_from_model_metadata`). Importance-sampling
         prior-bound updates and the time / phase split-off for marginalized networks are
         applied downstream (they depend on the evolving analysis state), not here.
         """
         if self._prior is None:
-            data_settings = self.model_metadata["train_settings"]["data"]
-            intrinsic_prior = self.model_metadata["dataset_settings"]["intrinsic_prior"]
-            extrinsic_prior = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
-            self._prior = build_prior_with_defaults(
-                {**intrinsic_prior, **extrinsic_prior}
+            self._prior = prior_from_model_metadata(
+                self.model_metadata,
+                self.model_metadata.get("fixed_context_parameters", {}),
             )
         return self._prior
 
@@ -693,11 +701,19 @@ class GWSamplerContext:
             maximum_frequency={d: f_max for d, (_, f_max) in bounds.items()},
         )
 
+        wfg_kwargs = {
+            **dataset_settings["waveform_generator"],
+            **(wfg_updates or {}),
+        }
+        # Log once, before the first likelihood (and any worker pools) is built.
+        # GWSignal forwards these arguments unchanged to the waveform generator.
+        if self._likelihood is None:
+            logger.info(
+                "Waveform generator arguments: %s",
+                {"domain": wfg_domain.domain_dict, **wfg_kwargs},
+            )
         likelihood = StationaryGaussianGWLikelihood(
-            wfg_kwargs={
-                **dataset_settings["waveform_generator"],
-                **(wfg_updates or {}),
-            },
+            wfg_kwargs=wfg_kwargs,
             wfg_domain=wfg_domain,
             data_domain=data_domain,
             event_data=event_data,

@@ -124,9 +124,7 @@ class DataGenerationInput(BilbyDataGenerationInput):
         self.waveform_generator_class = (
             "bilby.gw.waveform_generator.LALCBCWaveformGenerator"
         )
-        # self.waveform_generator_class_ctor_args = (
-        #     args.waveform_generator_constructor_dict
-        # )
+        self.waveform_generator_class_ctor_args = None
         self.waveform_approximant = args.waveform_approximant
         self.catch_waveform_errors = args.catch_waveform_errors
         # TODO: These are set to parser defaults. Fix to set from model.
@@ -297,7 +295,10 @@ class DataGenerationInput(BilbyDataGenerationInput):
                 filename=args.model, device="cpu", load_training_info=False
             )
 
-        injection = Injection.from_posterior_model_metadata(model.metadata)
+        injection = Injection.from_posterior_model_metadata(
+            model.metadata,
+            convert_string_to_dict(args.fixed_context_parameters or "{}"),
+        )
         injection.use_base_domain = True  # Do not generate MFD signals.
         injection.t_ref = self.trigger_time
         injection._initialize_transform()
