@@ -366,14 +366,16 @@ class DataGenerationInput(BilbyDataGenerationInput):
             model = build_model_from_kwargs(
                 filename=self.model, device="cpu", load_training_info=False
             )
-        # The frequency grid of the saved data: the network's band, extended if
-        # importance sampling asked for a wider range, at the requested duration.
-        # A range inside the band is applied later by masking, not here.
+        # The saved grid: the network's band, extended to a wider requested range.
+        # Importance-sampling data may stop below it, at their Nyquist frequency.
         domain = build_domain_from_model_metadata(model.metadata, base=True)
         assert isinstance(domain, UniformFrequencyDomain)
+        f_max = max(domain.f_max, max(self.maximum_frequency_dict.values()))
+        if self.importance_sampling:
+            f_max = min(f_max, self.sampling_frequency / 2)
         domain = UniformFrequencyDomain(
             min(domain.f_min, min(self.minimum_frequency_dict.values())),
-            max(domain.f_max, max(self.maximum_frequency_dict.values())),
+            f_max,
             1.0 / self.duration,
         )
 

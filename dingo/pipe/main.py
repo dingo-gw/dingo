@@ -3,6 +3,7 @@
 #
 import copy
 import json
+import math
 import os
 
 import numpy as np
@@ -123,6 +124,19 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
     }
 
     changed_args = {}
+    # Cover the network's full band while retaining the requested rate for IS. Data
+    # that Dingo simulates (Gaussian noise, a Dingo injection) cannot be regenerated
+    # for importance sampling, so there the requested rate is simply replaced.
+    requested_sampling_frequency = float(args.sampling_frequency)
+    if requested_sampling_frequency < 2 * domain.f_max:
+        args.sampling_frequency = 2 ** math.ceil(math.log2(2 * domain.f_max))
+        simulated = args.gaussian_noise or (args.injection and args.dingo_injection)
+        if args.importance_sample and not simulated:
+            changed_args["sampling_frequency"] = requested_sampling_frequency
+        logger.warning(
+            f"Raising network-input sampling frequency from {requested_sampling_frequency} to "
+            f"{args.sampling_frequency} Hz to cover the model's {domain.f_max} Hz base domain.",
+        )
     for k, v in model_args.items():
         args_v = getattr(args, k)
         if args_v is not None:
@@ -258,19 +272,25 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
         }
     # A frequency range under importance-sampling-updates applies to the likelihood
     # only, so the strain-cropping check above (for the [data] keys) does not apply.
-    sampling_frequency = importance_sampling_updates.get(
+    # Explicit IS settings override automatically retained values.
+    updates = {**changed_args, **importance_sampling_updates}
+    sampling_frequency = updates.get(
         "sampling_frequency", args.sampling_frequency
     )
     check_importance_sampling_frequency_range(
         model_metadata,
-        importance_sampling_updates.get("minimum_frequency"),
-        importance_sampling_updates.get("maximum_frequency"),
+        parse_frequency(
+            updates.get("minimum_frequency", args.minimum_frequency), "minimum-frequency"
+        ),
+        parse_frequency(
+            updates.get("maximum_frequency", args.maximum_frequency), "maximum-frequency"
+        ),
         sampling_frequency=(
             float(sampling_frequency) if sampling_frequency is not None else None
         ),
         detectors=analyzed_detectors,
     )
-    updates = {**changed_args, **importance_sampling_updates}
+
     # A Dingo injection is generated on the network's band, so its data cannot be
     # regenerated for a wider range or another duration.
     if args.injection and (
@@ -281,6 +301,15 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
         raise ValueError(
             "Importance sampling of a Dingo injection at a wider frequency range or "
             "another duration than the network's is not supported."
+        )
+    if (
+        args.injection
+        and args.dingo_injection
+        and float(sampling_frequency) / 2 < domain.f_max
+    ):
+        raise ValueError(
+            "Dingo injections require an IS sampling frequency of at least "
+            f"{2 * domain.f_max:g} Hz."
         )
     return updates, model_args
 
