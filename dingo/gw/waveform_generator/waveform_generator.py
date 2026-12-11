@@ -239,7 +239,11 @@ class WaveformGenerator:
             else:
                 EDOM = (
                     len(e.args) > 0
-                    and e.args[0] == "Internal function call failed: Input domain error"
+                    and isinstance(e.args[0], str)
+                    # pyseobnr appends details after this LAL prefix.
+                    and e.args[0].startswith(
+                        "Internal function call failed: Input domain error"
+                    )
                 )
                 recoverable = EDOM or isinstance(e, RuntimeError)
                 if recoverable:

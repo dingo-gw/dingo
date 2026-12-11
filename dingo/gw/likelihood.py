@@ -1,3 +1,4 @@
+import warnings
 from multiprocessing import Pool
 from typing import Optional
 
@@ -323,7 +324,22 @@ class StationaryGaussianGWLikelihood(GWSignal, Likelihood):
             self.waveform_generator.domain,
             (UniformFrequencyDomain, MultibandedFrequencyDomain),
         ):
-            return self._log_likelihood_phase_grid_mode_decomposed(theta, phases=phases)
+            try:
+                return self._log_likelihood_phase_grid_mode_decomposed(
+                    theta, phases=phases
+                )
+            except ValueError as e:
+                # Modes are generated once at phase 0, so a waveform failure is a
+                # failure at every phase. Return a flat grid: the sample gets a
+                # uniform synthetic phase and zero weight in importance sampling.
+                if "Input domain error" not in str(e):
+                    raise
+                warnings.warn(
+                    f"Phase-grid waveform generation failed with error: {e}\n"
+                    f"The parameters were {theta}\n"
+                )
+                n = len(phases if phases is not None else self.phase_grid)
+                return np.zeros(n)
         # elif isinstance(self.waveform_generator.domain, MultibandedFrequencyDomain):
         #     return self._log_likelihood_phase_grid_manual(theta, phases=phases)
         else:
