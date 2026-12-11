@@ -1,0 +1,19 @@
+# Apply after configuring the project and event, replacing the model paths:
+# asimov apply -f analysis_dingo_retries.yaml -e GW150914_095045
+# Requires HTCondor and retry support in the submit environment and job container.
+kind: analysis
+name: Exp0-retries
+pipeline: dingo
+networks:
+  model: /path/to/main_model.pt
+  model init: /path/to/init_model.pt
+sampler:
+  num samples: 10000  # Initial proposal count.
+  min rss: 5000  # Target rejection-sample count, not effective sample size.
+  max retries: 2  # Explicitly permit up to two additional rounds.
+  shortfall safety margin: 2.0
+  # Positive per-retry proposal limit (default: 2000000). If the request exceeds it,
+  # stop with a low-RSS warning rather than reducing the request to the limit.
+  max n samples: 1000000
+# Both min rss and max retries default to 0; both must be positive for retries.
+# With min rss > 0 and max retries = 0, check RSS but do not restart sampling.
