@@ -313,6 +313,23 @@ class DingoPipeline(Pipeline):
         duration = prod_meta["data"]["segment length"]
         ifos = prod_meta["interferometers"]
 
+        # A network whose distance prior is truncated at a context parameter is run with
+        # that bound pinned at the production's maximum distance (see
+        # `_pin_distance_bound`), which must not exceed the largest trained bound.
+        from dingo.gw.prior import insert_named_maxima
+
+        _, bounds = insert_named_maxima(
+            net_meta["train_settings"]["data"]["extrinsic_prior"]
+        )
+        d_max = prod_meta["priors"]["luminosity distance"]["maximum"]
+        if "luminosity_distance" in bounds and (
+            d_max > self._net_max_luminosity_distance(net_meta)
+        ):
+            reasons.append(
+                f"maximum distance {d_max} Mpc exceeds the largest trained bound "
+                f"{self._net_max_luminosity_distance(net_meta)} Mpc"
+            )
+
         if self._is_transformer(net_meta):
             from copy import deepcopy
 
@@ -439,34 +456,57 @@ class DingoPipeline(Pipeline):
                 return networks
         return compatible_networks[-1][0]
 
-    def before_config(self, dryrun=False):
-        """Parse available networks before building the ini."""
-        super().before_config(dryrun=dryrun)
-        meta = self.production.meta
-        if "networks" in meta:  # Set networks as override
-            return
-        if "available networks" not in meta:
-            raise ValueError(
-                "Neither 'networks' nor 'available networks' found in production "
-                "metadata. Set one of these in the analysis or configuration blueprint."
-            )
+    @staticmethod
+    def _pin_distance_bound(meta):
+        """Pin the bound of the network's distance prior at the maximum of the
+        production's distance prior.
 
-        compatible_networks = self._filter_compatible_networks(meta)
-        networks = self._select_preferred_network(meta, compatible_networks)
-        net_meta = next(m for n, m in compatible_networks if n is networks)
-        networks = networks.copy()
-        # A network whose distance prior is truncated at a context parameter is run with
-        # that bound pinned at the maximum of the production's distance prior.
+        A network whose distance prior is truncated at a context parameter is
+        conditioned on that bound. The pin is written to the network config under
+        "fixed context parameters", next to pins that the blueprint gives. It is
+        computed from the current prior on every call and never read back, so it
+        follows a change of the prior. A network without such a bound gets no pin.
+        """
+        import torch
+
         from dingo.gw.prior import insert_named_maxima
 
+        networks = meta["networks"]
+        try:
+            net_meta = torch.load(
+                networks["model"], map_location="meta", weights_only=False
+            )["metadata"]
+        except FileNotFoundError:
+            return
         _, bounds = insert_named_maxima(
             net_meta["train_settings"]["data"]["extrinsic_prior"]
         )
         if "luminosity_distance" in bounds:
-            d_max = meta["priors"]["luminosity distance"]["maximum"]
-            pin = f"{bounds['luminosity_distance']}: {d_max}"
-            networks["fixed context parameters"] = "{" + pin + "}"
-        meta["networks"] = networks
+            pins = dict(networks.get("fixed context parameters") or {})
+            pins[bounds["luminosity_distance"]] = meta["priors"]["luminosity distance"][
+                "maximum"
+            ]
+            meta["networks"] = {**networks, "fixed context parameters": pins}
+
+    def before_config(self, dryrun=False):
+        """Choose the network, unless it is set, and pin its distance bound before
+        building the ini."""
+        super().before_config(dryrun=dryrun)
+        meta = self.production.meta
+        if "networks" not in meta:  # Otherwise the networks are set as override
+            if "available networks" not in meta:
+                raise ValueError(
+                    "Neither 'networks' nor 'available networks' found in production "
+                    "metadata. Set one of these in the analysis or configuration "
+                    "blueprint."
+                )
+
+            compatible_networks = self._filter_compatible_networks(meta)
+            meta["networks"] = self._select_preferred_network(
+                meta, compatible_networks
+            ).copy()
+
+        self._pin_distance_bound(meta)
 
         # Update the ledger
         if not dryrun:

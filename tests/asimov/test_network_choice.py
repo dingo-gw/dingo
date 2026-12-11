@@ -179,29 +179,46 @@ BOUNDED_EXTRINSIC_PRIOR = {
 }
 
 
-@pytest.mark.asimov
-def test_network_with_distance_bound_gets_the_bound_pinned(valid_and_invalid_paths, tmp_path):
-    """A network whose distance prior names its bound covers distances up to the largest
-    bound, and is run with the bound pinned at the production's distance maximum."""
-
-    valid_paths, _ = valid_and_invalid_paths
-    bounded = {"model": str(tmp_path / "bounded.pt")}
+def _bounded_network(valid_paths, tmp_path, bound_maximum=20000.0):
+    """A network file whose distance prior names its bound."""
+    bounded = {"model": str(tmp_path / f"bounded{bound_maximum:.0f}.pt")}
     meta = torch.load(valid_paths[0]["model"], weights_only=False)
-    meta["metadata"]["train_settings"]["data"]["extrinsic_prior"] = BOUNDED_EXTRINSIC_PRIOR
+    meta["metadata"]["train_settings"]["data"]["extrinsic_prior"] = {
+        "luminosity_distance_max": "bilby.core.prior.LogUniform(minimum=150.0, "
+        f"maximum={bound_maximum})",
+        "luminosity_distance": BOUNDED_EXTRINSIC_PRIOR["luminosity_distance"],
+    }
     torch.save(meta, bounded["model"])
+    return bounded
 
-    # Alone, the network is chosen and pinned.
+
+PIN = "luminosity_distance_max"
+
+
+@pytest.mark.asimov
+def test_network_with_distance_bound_is_pinned_at_the_prior_maximum(
+    valid_and_invalid_paths, tmp_path
+):
+    """A network whose distance prior names its bound covers distances up to the largest
+    bound. Its bound is pinned at the production's distance maximum, and the pin
+    follows a later change of that maximum."""
+    valid_paths, _ = valid_and_invalid_paths
+    bounded = _bounded_network(valid_paths, tmp_path)
+
     pipe = known_pipelines["dingo"](DummyProduction(available_networks=[bounded]))
     pipe.before_config()
     networks = pipe.production.meta["networks"]
     assert networks["model"] == bounded["model"]
-    assert networks["fixed context parameters"] == (
-        "{luminosity_distance_max: 1000}"
-    )
+    assert networks["fixed context parameters"] == {PIN: 1000}
     assert "fixed context parameters" not in bounded
 
+    # The networks are now in the ledger. A changed prior still moves the pin.
+    pipe.production.meta["priors"]["luminosity distance"]["maximum"] = 500
+    pipe.before_config()
+    assert pipe.production.meta["networks"]["fixed context parameters"] == {PIN: 500}
+
     # Among others, the network with the tightest sufficient maximum is still preferred,
-    # and it gets no pin.
+    # and a network without a bound gets no pin.
     pipe = known_pipelines["dingo"](
         DummyProduction(available_networks=[bounded, valid_paths[0]])
     )
@@ -209,3 +226,38 @@ def test_network_with_distance_bound_gets_the_bound_pinned(valid_and_invalid_pat
     networks = pipe.production.meta["networks"]
     assert networks["model"] == valid_paths[0]["model"]
     assert "fixed context parameters" not in networks
+
+
+@pytest.mark.asimov
+def test_network_set_in_the_blueprint_is_pinned(valid_and_invalid_paths, tmp_path):
+    """The bound is also pinned when the blueprint sets the network itself. Other pins
+    of the blueprint are kept."""
+    valid_paths, _ = valid_and_invalid_paths
+    bounded = _bounded_network(valid_paths, tmp_path)
+
+    def networks_after_config(networks):
+        production = DummyProduction()
+        production.meta["networks"] = networks
+        pipe = known_pipelines["dingo"](production)
+        pipe.before_config()
+        return pipe.production.meta["networks"]
+
+    networks = networks_after_config({**bounded, "fixed context parameters": {"ra": 1.5}})
+    assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
+    # A network without a bound, and a model file that cannot be read here, are left
+    # as the blueprint gives them.
+    assert networks_after_config(dict(valid_paths[0])) == valid_paths[0]
+    missing = {"model": str(tmp_path / "missing.pt")}
+    assert networks_after_config(dict(missing)) == missing
+
+
+@pytest.mark.asimov
+def test_network_with_too_small_distance_bound_is_rejected(
+    valid_and_invalid_paths, tmp_path
+):
+    """The bound cannot be pinned above the largest trained bound."""
+    valid_paths, _ = valid_and_invalid_paths
+    bounded = _bounded_network(valid_paths, tmp_path, bound_maximum=800.0)
+    pipe = known_pipelines["dingo"](DummyProduction(available_networks=[bounded]))
+    with pytest.raises(PipelineException):
+        pipe.before_config()
