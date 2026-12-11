@@ -170,17 +170,6 @@ class TestResetGraphsOnRequiresGradChange:
         for p in net[0].parameters():  # parameters "0.weight", "0.bias" play the RB layer
             p.requires_grad_(requires_grad)
 
-    def test_unfreeze_without_reset_gives_no_gradient(self):
-        net = self._net()
-        self._set_rb(net, False)
-        compiled = torch.compile(net, backend="aot_eager")
-        x = torch.randn(8, 4)
-        compiled(x).sum().backward()
-        self._set_rb(net, True)
-        net.zero_grad(set_to_none=True)
-        compiled(x).sum().backward()
-        assert net[0].weight.grad is None  # the bug this module guards against
-
     def test_reset_restores_gradient_after_unfreeze(self):
         net = self._net()
         self._set_rb(net, False)

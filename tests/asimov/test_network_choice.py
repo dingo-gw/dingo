@@ -26,7 +26,7 @@ class DummyProduction:
             "available networks": available_networks,
             "data": {"segment length" : 4},
             "interferometers": ["H1", "L1"],
-            "quality": {
+            "likelihood": {
                 "minimum frequency": {"H1": 20, "L1": 20},
                 "maximum frequency": {"H1": 1024, "L1": 1024},
             },
@@ -169,3 +169,43 @@ def test_network_preference(valid_and_invalid_paths):
     pipe = known_pipelines["dingo"](DummyProduction(available_networks=valid_paths))
     pipe.before_config()
     assert valid_paths[0]["model"] == pipe.production.meta["networks"]["model"]
+
+
+
+BOUNDED_EXTRINSIC_PRIOR = {
+    "luminosity_distance_max": "bilby.core.prior.LogUniform(minimum=150.0, maximum=20000.0)",
+    "luminosity_distance": "bilby.gw.prior.UniformComovingVolume(minimum=100.0, "
+    "maximum=luminosity_distance_max, name='luminosity_distance')",
+}
+
+
+@pytest.mark.asimov
+def test_network_with_distance_bound_gets_the_bound_pinned(valid_and_invalid_paths, tmp_path):
+    """A network whose distance prior names its bound covers distances up to the largest
+    bound, and is run with the bound pinned at the production's distance maximum."""
+
+    valid_paths, _ = valid_and_invalid_paths
+    bounded = {"model": str(tmp_path / "bounded.pt")}
+    meta = torch.load(valid_paths[0]["model"], weights_only=False)
+    meta["metadata"]["train_settings"]["data"]["extrinsic_prior"] = BOUNDED_EXTRINSIC_PRIOR
+    torch.save(meta, bounded["model"])
+
+    # Alone, the network is chosen and pinned.
+    pipe = known_pipelines["dingo"](DummyProduction(available_networks=[bounded]))
+    pipe.before_config()
+    networks = pipe.production.meta["networks"]
+    assert networks["model"] == bounded["model"]
+    assert networks["fixed context parameters"] == (
+        "{luminosity_distance_max: 1000}"
+    )
+    assert "fixed context parameters" not in bounded
+
+    # Among others, the network with the tightest sufficient maximum is still preferred,
+    # and it gets no pin.
+    pipe = known_pipelines["dingo"](
+        DummyProduction(available_networks=[bounded, valid_paths[0]])
+    )
+    pipe.before_config()
+    networks = pipe.production.meta["networks"]
+    assert networks["model"] == valid_paths[0]["model"]
+    assert "fixed context parameters" not in networks

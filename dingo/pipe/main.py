@@ -28,7 +28,11 @@ from .parser import create_parser
 from .utils import dict_to_string
 
 from ..gw.domains.build_domain import build_domain_from_model_metadata
-from ..gw.gwutils import add_defaults_for_missing_detectors, parse_psd_notch_dict
+from ..gw.gwutils import (
+    add_defaults_for_missing_detectors,
+    parse_psd_notch_dict,
+    prior_from_model_metadata,
+)
 from dingo.core.posterior_models.build_model import build_model_from_kwargs
 from ..gw.frequency_updates import (
     check_detector_update,
@@ -36,7 +40,6 @@ from ..gw.frequency_updates import (
     check_importance_sampling_frequency_range,
     check_psd_notches,
 )
-from ..gw.injection import Injection
 from ..gw.noise.asd_dataset import ASDDataset
 
 logger.name = "dingo_pipe"
@@ -72,7 +75,10 @@ def fill_in_arguments_from_model(args, perform_arg_checks=True):
 
     domain = build_domain_from_model_metadata(model_metadata, base=True)
 
-    prior = Injection.from_posterior_model_metadata(model_metadata).prior
+    # The prior of the analysis, at the pinned context parameters. A prior truncated
+    # at a context parameter raises here if the pin is missing or out of range.
+    pins = convert_string_to_dict(args.fixed_context_parameters or "{}")
+    prior = prior_from_model_metadata(model_metadata, pins)
     geocent_time_prior = prior["geocent_time"]
     deltaT = geocent_time_prior.maximum - geocent_time_prior.minimum
 
@@ -423,6 +429,7 @@ class MainInput(BilbyMainInput):
         self.request_memory_importance_sampling = (
             args.request_memory_importance_sampling
         )
+        self.htcondor_strict_cpu_request = True  # Required by bilby_pipe
         self.request_cpus = args.request_cpus
         self.request_cpus_importance_sampling = args.request_cpus_importance_sampling
         # self.sampler_kwargs = args.sampler_kwargs

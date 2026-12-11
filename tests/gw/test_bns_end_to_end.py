@@ -337,9 +337,15 @@ def test_inference_and_importance_sampling_on_injection(trained_bns_model):
     assert len(samples) == 64
     assert np.isfinite(samples["log_prob"]).all()
     # The chain reconstructs chirp_mass from the inferred offset and the pinned proxy.
-    assert {"chirp_mass", "chirp_mass_proxy", "ra", "dec"} <= set(samples.columns)
+    assert {"chirp_mass", "ra", "dec"} <= set(samples.columns)
     assert np.isfinite(samples["chirp_mass"]).all()
-    np.testing.assert_allclose(samples["chirp_mass_proxy"], pins["chirp_mass_proxy"])
+    # The pinned proxy is not a parameter of the prior: the Result records it in its
+    # settings and leaves it out of the samples. The pinned sky position stays.
+    np.testing.assert_allclose(
+        sampler.samples["chirp_mass_proxy"], pins["chirp_mass_proxy"]
+    )
+    assert "chirp_mass_proxy" not in samples
+    assert result.settings["fixed_context_parameters"] == pins
     assert (samples["ra"] == theta["ra"]).all()
     assert "phase" not in samples  # phase-marginalized network
 
