@@ -760,7 +760,12 @@ def test_missing_proposal_density_or_likelihood_gets_zero_weight(column, value):
     result.samples["log_prob"] = rng.normal(0.0, 1.0, n)
     result.samples.loc[0, column] = value
     result.samples.loc[1, ["log_prior", "log_likelihood"]] = [-np.inf, np.nan]
-    with pytest.warns(UserWarning, match="^1 samples within the prior"):
+    # The warning gives the count and the fraction of the samples within the prior.
+    fraction = f"{100 / (n - 1):.2g} %"
+    with pytest.warns(
+        UserWarning,
+        match=rf"^1 of the {n - 1} samples within the prior \({fraction}\)",
+    ):
         result._calculate_evidence()
 
     log_weights = (result.samples["log_likelihood"] - result.samples["log_prob"])[2:]

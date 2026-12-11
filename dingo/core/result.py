@@ -447,11 +447,17 @@ class Result(DingoDataset):
             # posterior is truncated to the evaluated region.
             missing = log_likelihood.isna() | ~np.isfinite(log_prob_proposal)
             log_weights = log_weights.where(~missing, -np.inf)
-            if n := np.sum(missing & np.isfinite(log_prior + delta_log_prob_target)):
+            # The fraction of proposal samples affected gives the scale; it equals the
+            # missing fraction of the evidence only if their weights would be typical.
+            within_prior = np.isfinite(log_prior + delta_log_prob_target)
+            n = np.sum(missing & within_prior)
+            if n > 0:
                 warnings.warn(
-                    f"{n} samples within the prior have no likelihood or no finite "
-                    f"proposal density and get zero weight; if a prior update brought "
-                    f"them inside the prior, re-run importance_sample to evaluate them."
+                    f"{n} of the {np.sum(within_prior)} samples within the prior "
+                    f"({100 * n / np.sum(within_prior):.2g} %) have no likelihood or no "
+                    f"finite proposal density and get zero weight; if a prior update "
+                    f"brought them inside the prior, re-run importance_sample to "
+                    f"evaluate them."
                 )
             self.log_evidence = logsumexp(log_weights) - np.log(self.num_samples)
 
