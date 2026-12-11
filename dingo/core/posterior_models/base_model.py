@@ -424,6 +424,7 @@ class BasePosteriorModel(ABC):
         gradient_updates_per_optimizer_step: int = 1,
         automatic_mixed_precision: bool = False,
         world_size: int = 1,
+        gradient_clip_norm: Optional[float] = None,
     ):
         """
         Train the network for one or more epochs.
@@ -452,6 +453,9 @@ class BasePosteriorModel(ABC):
             FP32 parameter updates).
         world_size : int
             Number of GPUs (used only for logging the effective batch size).
+        gradient_clip_norm : float, optional
+            Clip the total gradient norm to this value before each optimizer
+            step (see ``train_epoch``). None disables clipping.
         """
         is_primary = self.rank is None or self.rank == 0
 
@@ -491,6 +495,7 @@ class BasePosteriorModel(ABC):
                     automatic_mixed_precision=automatic_mixed_precision,
                     world_size=world_size,
                     scaler=scaler,
+                    gradient_clip_norm=gradient_clip_norm,
                 )
                 self.iteration += n_iter
 
@@ -627,6 +632,7 @@ def train_epoch(
     automatic_mixed_precision: bool = False,
     world_size: int = 1,
     scaler=None,
+    gradient_clip_norm: Optional[float] = None,
 ) -> Tuple[float, int]:
     """
     Train the network for one epoch.
@@ -646,6 +652,11 @@ def train_epoch(
         Loss scaler for mixed precision training. Should persist across epochs
         so that its calibrated loss scale is not lost; if None and
         ``automatic_mixed_precision`` is set, a fresh one is created.
+    gradient_clip_norm : float, optional
+        If set, rescale the gradients before each optimizer step so that their
+        total (all-parameter) L2 norm is at most this value, and print a summary
+        of the pre-clipping norms at the end of the epoch. ``float("inf")`` only
+        monitors the norms. None (default) disables both.
 
     Returns
     -------
@@ -674,6 +685,7 @@ def train_epoch(
             scaler = _build_grad_scaler(pm.device)
 
     ddp_module = get_ddp_module(pm.network)
+    grad_norms = []  # total gradient norm before clipping, per optimizer step
 
     for batch_idx, data in enumerate(dataloader):
         loss_info.update_timer("Dataloader")
@@ -709,6 +721,15 @@ def train_epoch(
         loss_info.cache_loss(loss=loss, n=len(data[0]))
 
         if is_step_batch:
+            if gradient_clip_norm is not None:
+                if automatic_mixed_precision:
+                    # Clip the true gradients, not the loss-scaled ones.
+                    scaler.unscale_(pm.optimizer)
+                grad_norms.append(
+                    torch.nn.utils.clip_grad_norm_(
+                        pm.network.parameters(), gradient_clip_norm
+                    )
+                )
             if automatic_mixed_precision:
                 scaler.step(pm.optimizer)
                 scaler.update()
@@ -718,6 +739,22 @@ def train_epoch(
             loss_info.update()
             if pm.rank is None or pm.rank == 0:
                 loss_info.print_info(batch_idx)
+
+    if grad_norms and (pm.rank is None or pm.rank == 0):
+        norms = torch.stack(grad_norms).float().cpu()
+        # Non-finite norms come from steps that AMP's GradScaler skips (overflow).
+        finite = norms[norms.isfinite()]
+        stats = (
+            f"median {finite.median():.3g}, max {finite.max():.3g}"
+            if len(finite)
+            else "no finite values"
+        )
+        print(
+            f"Gradient norm before clipping: {stats}; clipped "
+            f"{int((finite > gradient_clip_norm).sum())}/{len(norms)} steps, "
+            f"{len(norms) - len(finite)} non-finite "
+            f"(gradient_clip_norm {gradient_clip_norm})."
+        )
 
     return loss_info.get_avg(), loss_info.get_iteration()
 
