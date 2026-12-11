@@ -8,6 +8,7 @@ from typing import Dict, List, Tuple, Union, Callable
 from numbers import Number
 import warnings
 import pandas as pd
+from threadpoolctl import ThreadpoolController
 
 import lal
 import lalsimulation as LS
@@ -91,6 +92,21 @@ ALIGNED_22_APPROXIMANTS = frozenset(
         "TaylorF2",
     }
 )
+
+# Precessing IMRPhenomXP is not reproducible in lalsimulation builds with OpenMP (as on
+# conda-forge) when more than one thread is used, due to a data race in the loop over
+# frequencies (https://git.ligo.org/lscsoft/lalsuite/-/issues/627). For these
+# approximants, WaveformGenerator calls LAL with a single OpenMP thread.
+# IMRPhenomXPHM is not affected.
+SINGLE_OPENMP_THREAD_APPROXIMANTS = frozenset(
+    {
+        "IMRPhenomXP",
+        "IMRPhenomXP_NRTidalv2",
+        "IMRPhenomXP_NRTidalv3",
+    }
+)
+# Created once, since finding the loaded OpenMP libraries takes ~ 2 ms.
+THREADPOOL_CONTROLLER = ThreadpoolController()
 
 
 class WaveformGenerator:
@@ -766,6 +782,17 @@ class WaveformGenerator:
         LS.SimInspiralWaveformParamsInsertModeArray(lal_params, ma)
         return lal_params
 
+    def _call_lal(self, function, *args):
+        """
+        Call a LAL waveform function. For approximants in
+        SINGLE_OPENMP_THREAD_APPROXIMANTS, restrict OpenMP to a single thread for the
+        duration of the call.
+        """
+        if self.approximant_str in SINGLE_OPENMP_THREAD_APPROXIMANTS:
+            with THREADPOOL_CONTROLLER.limit(limits=1, user_api="openmp"):
+                return function(*args)
+        return function(*args)
+
     def generate_FD_waveform(
         self,
         parameters_lal: Tuple,
@@ -811,7 +838,7 @@ class WaveformGenerator:
         # call the lalsimulation waveform generation function. For uniform frequency
         #   UniformFrequencyDomain:                LS.SimInspiralFD
         #   MultibandedFrequencyDomain:     SimInspiralChooseFDWaveformSequence
-        hp, hc = target_function(*parameters_lal)
+        hp, hc = self._call_lal(target_function, *parameters_lal)
 
         # The check below filters for unphysical waveforms:
         # For IMRPhenomXPHM, the LS.SimInspiralFD result is numerically instable
@@ -836,7 +863,8 @@ class WaveformGenerator:
                 lal_dict = lal.CreateDict()
             LS.SimInspiralWaveformParamsInsertPhenomXHMThresholdMband(lal_dict, 0)
             LS.SimInspiralWaveformParamsInsertPhenomXPHMThresholdMband(lal_dict, 0)
-            hp, hc = target_function(
+            hp, hc = self._call_lal(
+                target_function,
                 *parameters_lal[:lal_dict_idx],
                 lal_dict,
                 *parameters_lal[lal_dict_idx + 1 :],
@@ -1414,7 +1442,7 @@ class NewInterfaceWaveformGenerator(WaveformGenerator):
 
         # Depending on whether the domain is uniform or non-uniform call the appropriate wf generator
         generator = new_interface_get_waveform_generator(self.approximant_str)
-        hpc = gws_wfm.GenerateFDWaveform(parameters_gwsignal, generator)
+        hpc = self._call_lal(gws_wfm.GenerateFDWaveform, parameters_gwsignal, generator)
         hp = hpc.hp
         hc = hpc.hc
 
