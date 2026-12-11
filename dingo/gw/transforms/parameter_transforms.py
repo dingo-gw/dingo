@@ -30,6 +30,30 @@ class SampleExtrinsicParameters(object):
         return {"extrinsic_prior_dict": self.extrinsic_prior_dict}
 
 
+class AddLogParameters(object):
+    """
+    Add the logarithm ln X of extrinsic parameters X, each under the name of its
+    context parameter (see `dingo.gw.gwutils.log_context_parameters`).
+    """
+
+    def __init__(self, parameters):
+        """
+        Parameters
+        ----------
+        parameters : dict
+            {log_X: X}, e.g. {"log_luminosity_distance_max": "luminosity_distance_max"}.
+        """
+        self.parameters = dict(parameters)
+
+    def __call__(self, input_sample):
+        sample = input_sample.copy()
+        extrinsic_parameters = sample["extrinsic_parameters"].copy()
+        for log_x, x in self.parameters.items():
+            extrinsic_parameters[log_x] = np.log(extrinsic_parameters[x])
+        sample["extrinsic_parameters"] = extrinsic_parameters
+        return sample
+
+
 class SelectStandardizeRepackageParameters(object):
     """
     This transformation selects the parameters in standardization_dict,

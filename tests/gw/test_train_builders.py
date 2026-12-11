@@ -3,9 +3,10 @@
 Everything the training pipeline does before the first gradient step, on a fabricated
 dataset: set_train_transforms with a full tokenization block, model autocompletion
 from a sample, model construction, and one loss/backward pass, for both the
-normalizing-flow and the flow-matching posterior model. The detector list is
-deliberately not in H1, L1, V1 order so that list-position indexing is exercised.
-Tokenization combined with GNPE must be refused up front.
+normalizing-flow and the flow-matching posterior model, with and without a context
+parameter. The detector list is deliberately not in H1, L1, V1 order so that
+list-position indexing is exercised. Tokenization combined with GNPE must be refused
+up front.
 """
 
 import copy
@@ -15,13 +16,17 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from bilby.core.utils import random as bilby_random
 
 from dingo.core.posterior_models.build_model import (
     autocomplete_model_kwargs,
     build_model_from_kwargs,
 )
 from dingo.gw.dataset.waveform_dataset import WaveformDataset
-from dingo.gw.training.train_builders import set_train_transforms
+from dingo.gw.training.train_builders import (
+    build_svd_for_embedding_network,
+    set_train_transforms,
+)
 
 DETECTORS = ["V1", "H1"]
 DOMAIN = {
@@ -148,8 +153,11 @@ def _toy_asd_file(path):
     return str(path)
 
 
+@pytest.mark.parametrize("with_context", [False, True])
 @pytest.mark.parametrize("posterior_model_type", ["normalizing_flow", "flow_matching"])
-def test_transformer_training_path_builder_to_loss(tmp_path, posterior_model_type):
+def test_transformer_training_path_builder_to_loss(
+    tmp_path, posterior_model_type, with_context
+):
     np.random.seed(0)
     torch.manual_seed(0)
     wfd = _toy_waveform_dataset()
@@ -157,8 +165,15 @@ def test_transformer_training_path_builder_to_loss(tmp_path, posterior_model_typ
     model_settings["posterior_model_type"] = posterior_model_type
     if posterior_model_type == "flow_matching":
         model_settings["posterior_kwargs"] = dict(FMPE_POSTERIOR_KWARGS)
+    data_settings = copy.deepcopy(DATA_SETTINGS)
+    if with_context:
+        # Condition on the (sampled) luminosity distance.
+        data_settings["extrinsic_prior"][
+            "luminosity_distance"
+        ] = "bilby.core.prior.Uniform(minimum=100.0, maximum=1000.0)"
+        data_settings["context_parameters"] = ["luminosity_distance"]
     train_settings = {
-        "data": {"waveform_dataset_path": None, **DATA_SETTINGS},
+        "data": {"waveform_dataset_path": None, **data_settings},
         "model": model_settings,
         "training": {
             "stage_0": {"asd_dataset_path": _toy_asd_file(tmp_path / "asds.hdf5")}
@@ -170,7 +185,8 @@ def test_transformer_training_path_builder_to_loss(tmp_path, posterior_model_typ
         train_settings["training"]["stage_0"]["asd_dataset_path"],
     )
 
-    theta, waveform, position, token_mask = wfd[0]
+    theta, waveform, position, token_mask, *context = wfd[0]
+    assert [c.shape for c in context] == ([(1,)] if with_context else [])
     num_tokens_per_detector = wfd.domain.frequency_mask_length // TOKEN_SIZE + 1
     assert waveform.shape == (len(DETECTORS) * num_tokens_per_detector, 3 * TOKEN_SIZE)
     assert position.shape == (len(DETECTORS) * num_tokens_per_detector, 3)
@@ -181,6 +197,10 @@ def test_transformer_training_path_builder_to_loss(tmp_path, posterior_model_typ
     assert np.array_equal(position[:, 2], expected)
 
     autocomplete_model_kwargs(train_settings["model"], wfd[0])
+    assert train_settings["model"]["num_context_parameters"] == len(context)
+    assert train_settings["model"]["posterior_kwargs"]["context_dim"] == 16 + len(
+        context
+    )
     tokenizer_kwargs = train_settings["model"]["embedding_kwargs"]["tokenizer_kwargs"]
     assert tokenizer_kwargs["position_category_sizes"] == [len(DETECTORS)]
     assert tokenizer_kwargs["position_continuous_dim"] == 2
@@ -207,6 +227,13 @@ def test_transformer_training_path_builder_to_loss(tmp_path, posterior_model_typ
     assert samples.shape == (1, 3, len(DATA_SETTINGS["inference_parameters"]))
     assert log_prob.shape == (1, 3)
     assert torch.isfinite(log_prob).all()
+
+    if with_context:
+        # The context parameter reaches the flow: shifting it changes the density.
+        with torch.no_grad():
+            log_prob = pm.log_prob(data[0], *data[1:])
+            shifted = pm.log_prob(data[0], *data[1:-1], data[-1] + 1.0)
+        assert not torch.allclose(log_prob, shifted)
 
 
 def test_normalize_position_runs_after_masking(tmp_path):
@@ -284,6 +311,132 @@ def test_tokenization_with_cropping_is_refused(tmp_path):
             data_settings,
             _toy_asd_file(tmp_path / "asds.hdf5"),
         )
+
+
+def _distance_bound_settings():
+    """Data settings of a network conditioned on the upper bound of its distance prior."""
+    data_settings = {"waveform_dataset_path": None, **copy.deepcopy(DATA_SETTINGS)}
+    data_settings["extrinsic_prior"][
+        "luminosity_distance_max"
+    ] = "bilby.core.prior.LogUniform(minimum=50.0, maximum=5000.0)"
+    data_settings["extrinsic_prior"]["luminosity_distance"] = (
+        "dingo.gw.prior.WithLogUniformFraction(base=bilby.gw.prior."
+        "UniformComovingVolume(minimum=10.0, maximum=luminosity_distance_max, "
+        "name='luminosity_distance'), log_uniform_fraction=0.1)"
+    )
+    data_settings["inference_parameters"] = ["chirp_mass", "luminosity_distance"]
+    data_settings["context_parameters"] = ["log_luminosity_distance_max"]
+    return data_settings
+
+
+def test_distance_bound_conditioning(tmp_path):
+    """The extrinsic prior draws the bound and then the distance below it. The network
+    conditions on the bound's logarithm, and both are standardized on the joint draw."""
+    bilby_random.seed(0)
+    wfd = _toy_waveform_dataset(num_samples=200)
+    data_settings = _distance_bound_settings()
+    extrinsic_prior = copy.deepcopy(data_settings["extrinsic_prior"])
+    set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "asds.hdf5"))
+
+    assert data_settings["extrinsic_prior"] == extrinsic_prior
+    assert data_settings["context_parameters"] == ["log_luminosity_distance_max"]
+    mean, std = (data_settings["standardization"][k] for k in ("mean", "std"))
+    # The mean of the distance prior on its widest support is about 3.4 Gpc.
+    assert mean["luminosity_distance"] < 2000.0
+    # The logarithm of a log-uniform bound is uniform on [ln 50, ln 5000].
+    assert np.isclose(
+        mean["log_luminosity_distance_max"], np.log(50 * 5000) / 2, atol=0.3
+    )
+    assert np.isclose(
+        std["log_luminosity_distance_max"], np.log(100) / 12**0.5, atol=0.2
+    )
+
+    rows = [wfd[i] for i in range(len(wfd))]
+    theta = np.array([row[0] for row in rows])
+    context = np.array([row[-1] for row in rows])
+    assert context.shape == (200, 1)
+    bound = np.exp(
+        context[:, 0] * std["log_luminosity_distance_max"]
+        + mean["log_luminosity_distance_max"]
+    )
+    distance = theta[:, 1] * std["luminosity_distance"] + mean["luminosity_distance"]
+    assert bound.min() > 49.0 and bound.max() < 5010.0
+    assert np.all(distance <= bound * (1 + 1e-4))
+
+
+def test_distance_bound_requires_its_context_parameter(tmp_path):
+    data_settings = _distance_bound_settings()
+    del data_settings["context_parameters"]
+    with pytest.raises(ValueError, match="or log_luminosity_distance_max"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_distance_bound_can_be_conditioned_on_without_the_logarithm(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["context_parameters"] = ["luminosity_distance_max"]
+    wfd = _toy_waveform_dataset(num_samples=20)
+    set_train_transforms(wfd, data_settings, _toy_asd_file(tmp_path / "asds.hdf5"))
+    assert wfd[0][-1].shape == (1,)
+
+
+def test_context_parameters_must_be_produced(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["context_parameters"].append("log_foo")
+    with pytest.raises(ValueError, match=r"\['log_foo'\] are not produced"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_distance_prior_conditioning_block_is_refused(tmp_path):
+    data_settings = _distance_bound_settings()
+    data_settings["distance_prior_conditioning"] = {"log_uniform_fraction": 0.1}
+    with pytest.raises(ValueError, match="distance_prior_conditioning"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_distance_bound_with_gnpe_is_refused(tmp_path):
+    data_settings = _distance_bound_settings()
+    del data_settings["tokenization"]
+    data_settings["gnpe_time_shifts"] = {
+        "kernel": "bilby.core.prior.Uniform(minimum=-0.001, maximum=0.001)",
+        "exact_equiv": True,
+    }
+    with pytest.raises(NotImplementedError, match="gnpe_time_shifts"):
+        set_train_transforms(
+            _toy_waveform_dataset(),
+            data_settings,
+            _toy_asd_file(tmp_path / "asds.hdf5"),
+        )
+
+
+def test_svd_builder_with_distance_bound(tmp_path):
+    """The SVD is built at a fixed distance, which the bound then does not truncate.
+    The caller's settings are unchanged."""
+    data_settings = _distance_bound_settings()
+    del data_settings["tokenization"]
+    before = copy.deepcopy(data_settings)
+    V_list = build_svd_for_embedding_network(
+        _toy_waveform_dataset(num_samples=64),
+        data_settings,
+        _toy_asd_file(tmp_path / "asds.hdf5"),
+        size=8,
+        num_training_samples=48,
+        num_validation_samples=16,
+        batch_size=16,
+    )
+    assert [V.shape[1] for V in V_list] == [8, 8]
+    assert data_settings == before
 
 
 def test_chirp_prior_conditioning_training_transforms(tmp_path):

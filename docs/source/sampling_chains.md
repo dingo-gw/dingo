@@ -333,6 +333,9 @@ samples = composer.sample(10_000, context, batch_size=5_000)
 This is the chain that `from_model` assembles for a plain NPE model (plus a
 `DeltaFactor` filler for any delta-prior parameters). `GWComposedSampler` adds the
 DataFrame runner (`run_sampler`) and the `Result` export (`to_result` / `to_hdf5`).
+The export leaves out pinned parameters that are not parameters of the prior, such
+as a pinned proxy or the pinned bound of a prior. They are recorded in the settings
+of the result.
 
 ### Writing a new step
 

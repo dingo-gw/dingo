@@ -8,7 +8,11 @@ from scipy.interpolate import interp1d
 from bilby.gw.detector import PowerSpectralDensity
 
 from dingo.gw.prior import default_extrinsic_dict
-from dingo.gw.prior import BBHExtrinsicPriorDict
+from dingo.gw.prior import (
+    BBHExtrinsicPriorDict,
+    build_prior_with_defaults,
+    insert_pinned_maxima,
+)
 
 
 def get_window(window_kwargs):
@@ -37,6 +41,63 @@ def get_extrinsic_prior_dict(extrinsic_prior):
         if not isinstance(v, str) or v.lower() != "default":
             extrinsic_prior_dict[k] = v
     return extrinsic_prior_dict
+
+
+def log_context_parameters(data_settings: dict) -> dict:
+    """
+    Return the context parameters that are logarithms, with their parameters.
+
+    A context parameter log_X, where X is a parameter of the extrinsic prior, is the
+    logarithm of X. Training computes it from the drawn X (`AddLogParameters`). An
+    analysis pins X, and the network is given ln X.
+
+    Parameters
+    ----------
+    data_settings : dict
+        The data settings of a model, with `extrinsic_prior` and `context_parameters`.
+
+    Returns
+    -------
+    dict
+        {log_X: X}, e.g. {"log_luminosity_distance_max": "luminosity_distance_max"}.
+    """
+    extrinsic_prior = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
+    return {
+        p: p[4:]
+        for p in data_settings.get("context_parameters") or []
+        if p.startswith("log_") and p[4:] in extrinsic_prior
+    }
+
+
+def prior_from_model_metadata(metadata: dict, fixed_context_parameters: dict):
+    """
+    Build the prior of an analysis with a model.
+
+    The prior combines the intrinsic prior of the model's waveform dataset with the
+    extrinsic prior of its training settings, completed with the default extrinsic
+    prior. If a prior names another parameter as its maximum (for example
+    luminosity_distance_max), the value pinned for that parameter is inserted. This
+    raises if the pin is missing or out of range (see
+    `dingo.gw.prior.insert_pinned_maxima`).
+
+    Parameters
+    ----------
+    metadata : dict
+        Model metadata, with `dataset_settings` and `train_settings`.
+    fixed_context_parameters : dict
+        The pinned context parameters of the analysis; empty if there are none.
+
+    Returns
+    -------
+    BBHPriorDict
+        The prior.
+    """
+    intrinsic_prior = metadata["dataset_settings"]["intrinsic_prior"]
+    extrinsic_prior = insert_pinned_maxima(
+        get_extrinsic_prior_dict(metadata["train_settings"]["data"]["extrinsic_prior"]),
+        fixed_context_parameters,
+    )
+    return build_prior_with_defaults({**intrinsic_prior, **extrinsic_prior})
 
 
 def get_mismatch(a, b, domain, asd_file=None):

@@ -15,6 +15,7 @@ from dingo.gw.noise.asd_dataset import ASDDataset
 from dingo.gw.prior import default_inference_parameters
 from dingo.gw.SVD import SVDBasis
 from dingo.gw.transforms import (
+    AddLogParameters,
     AddWhiteNoiseComplex,
     CropMaskStrainRandom,
     GetDetectorTimes,
@@ -122,6 +123,13 @@ def set_train_transforms(
     assert wfd.domain == asd_dataset.domain
     domain = wfd.domain
 
+    if "distance_prior_conditioning" in data_settings:
+        raise ValueError(
+            "The distance_prior_conditioning block is no longer read. Give "
+            "luminosity_distance_max a prior in extrinsic_prior, name it as the maximum "
+            "of the luminosity_distance prior, and list log_luminosity_distance_max in "
+            "context_parameters."
+        )
     extrinsic_prior_dict = get_extrinsic_prior_dict(data_settings["extrinsic_prior"])
     if data_settings["inference_parameters"] == "default":
         data_settings["inference_parameters"] = default_inference_parameters
@@ -129,10 +137,21 @@ def set_train_transforms(
     ref_time = data_settings["ref_time"]
 
     # Build transforms.
-    transforms = [
-        SampleExtrinsicParameters(extrinsic_prior_dict),
-        GetDetectorTimes(ifo_list, ref_time),
+    sample_extrinsic_parameters = SampleExtrinsicParameters(extrinsic_prior_dict)
+    transforms = [sample_extrinsic_parameters, GetDetectorTimes(ifo_list, ref_time)]
+    logs = log_context_parameters(data_settings)
+    if logs:
+        transforms.append(AddLogParameters(logs))
+    # A parameter drawn below a parameter X is learned conditional on X.
+    conditioned_on = [
+        logs.get(p, p) for p in data_settings.get("context_parameters") or []
     ]
+    for x in sample_extrinsic_parameters.prior.bounds.values():
+        if x not in conditioned_on:
+            raise ValueError(
+                f"A prior is truncated at {x}: add {x} or log_{x} to "
+                "context_parameters."
+            )
 
     extra_context_parameters = []
     if "gnpe_time_shifts" in data_settings:
@@ -164,17 +183,37 @@ def set_train_transforms(
     for p in extra_context_parameters:
         if p not in data_settings["context_parameters"]:
             data_settings["context_parameters"].append(p)
-    if "tokenization" in data_settings and data_settings["context_parameters"]:
+    if "gnpe_time_shifts" in data_settings and sample_extrinsic_parameters.prior.bounds:
         raise NotImplementedError(
-            "Tokenization with context parameters (GNPE proxies or other "
-            f"context_parameters {data_settings['context_parameters']}) is not yet "
-            "supported: the transformer embedding network does not take them."
+            "A prior truncated at a context parameter is not supported with "
+            "gnpe_time_shifts: GNPE inference builds the context parameters from the "
+            "proxies only."
+        )
+    if "tokenization" in data_settings and "gnpe_time_shifts" in data_settings:
+        raise NotImplementedError(
+            "Tokenization with gnpe_time_shifts is not supported: GNPE inference does "
+            "not support tokenized (transformer) networks."
         )
     if "tokenization" in data_settings and "random_strain_cropping" in data_settings:
         raise ValueError(
             "Tokenization with random_strain_cropping is not supported: a tokenized "
             "network learns variable frequency ranges through token masking; use "
             "tokenization.mask_frequency_range instead."
+        )
+
+    # The transforms up to this point must produce every context parameter.
+    sample = torchvision.transforms.Compose(transforms)(
+        {"parameters": wfd.parameters.iloc[0].to_dict()}
+    )
+    missing = [
+        p
+        for p in data_settings["context_parameters"]
+        if p not in {**sample["parameters"], **sample["extrinsic_parameters"]}
+    ]
+    if missing:
+        raise ValueError(
+            f"The context parameters {missing} are not produced by the training "
+            "transforms."
         )
 
     # If the standardization factors have already been set, use those. Otherwise,

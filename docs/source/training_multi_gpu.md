@@ -139,6 +139,8 @@ model:
     norm: LayerNorm
 ```
 
+A new flow with `LayerNorm` gives the context (the embedded data and any context parameters) to its conditioner networks at their input and through the gates of their residual blocks, as a flow with `BatchNorm` does. With `context_at_input: false` in `base_transform_kwargs` it goes through the gates only. Checkpoints saved without this setting keep the gates-only conditioner.
+
 Checkpoints trained with the former `batch_norm: True` setting keep their `BatchNorm` layers when loaded.
 If a network with `BatchNorm` layers is trained on multiple GPUs, they are converted to `SyncBatchNorm`
 (with a warning), so that the batch statistics are still computed over the full effective batch.
