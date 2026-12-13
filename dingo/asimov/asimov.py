@@ -440,33 +440,52 @@ class DingoPipeline(Pipeline):
         return compatible_networks[-1][0]
 
     def before_config(self, dryrun=False):
-        """Parse available networks before building the ini."""
+        """Choose the network before building the ini, at every build.
+
+        The choice is written to `selected networks`, which the template reads.
+        `networks` stays the blueprint's key alone, so the plugin never reads its own
+        stored choice back as one set by hand, and the choice follows a later change of
+        the production's settings.
+        """
         super().before_config(dryrun=dryrun)
         meta = self.production.meta
         if "networks" in meta:  # Set networks as override
-            return
-        if "available networks" not in meta:
+            # Copied, so that a later write to the choice cannot reach the blueprint's
+            # own key.
+            meta["selected networks"] = meta["networks"].copy()
+            if "available networks" in meta:
+                # The only state in which the override suppresses a selection, and the
+                # signature of a choice written to `networks` by an earlier version of
+                # the plugin. Such a choice does not follow a change of the settings,
+                # and nothing downstream compares the two priors.
+                self.logger.warning(
+                    "'networks' is set and overrides the selection from 'available "
+                    "networks'. If it was written by an earlier build rather than by "
+                    "hand, remove it so that the network is chosen for the current "
+                    "settings."
+                )
+        elif "available networks" not in meta:
             raise ValueError(
                 "Neither 'networks' nor 'available networks' found in production "
                 "metadata. Set one of these in the analysis or configuration blueprint."
             )
+        else:
+            compatible_networks = self._filter_compatible_networks(meta)
+            networks = self._select_preferred_network(meta, compatible_networks)
+            net_meta = next(m for n, m in compatible_networks if n is networks)
+            networks = networks.copy()
+            # A network whose distance prior is truncated at a context parameter is run
+            # with that bound pinned at the maximum of the production's distance prior.
+            from dingo.gw.prior import insert_named_maxima
 
-        compatible_networks = self._filter_compatible_networks(meta)
-        networks = self._select_preferred_network(meta, compatible_networks)
-        net_meta = next(m for n, m in compatible_networks if n is networks)
-        networks = networks.copy()
-        # A network whose distance prior is truncated at a context parameter is run with
-        # that bound pinned at the maximum of the production's distance prior.
-        from dingo.gw.prior import insert_named_maxima
-
-        _, bounds = insert_named_maxima(
-            net_meta["train_settings"]["data"]["extrinsic_prior"]
-        )
-        if "luminosity_distance" in bounds:
-            d_max = meta["priors"]["luminosity distance"]["maximum"]
-            pin = f"{bounds['luminosity_distance']}: {d_max}"
-            networks["fixed context parameters"] = "{" + pin + "}"
-        meta["networks"] = networks
+            _, bounds = insert_named_maxima(
+                net_meta["train_settings"]["data"]["extrinsic_prior"]
+            )
+            if "luminosity_distance" in bounds:
+                d_max = meta["priors"]["luminosity distance"]["maximum"]
+                pin = f"{bounds['luminosity_distance']}: {d_max}"
+                networks["fixed context parameters"] = "{" + pin + "}"
+            meta["selected networks"] = networks
 
         # Update the ledger
         if not dryrun:
