@@ -82,13 +82,21 @@ def test_ra_reparam_inverse_stays_below_two_pi():
     up to 2 pi in float32: a pinned ra would then be rejected by `forward` (every row
     NaN)."""
     rp = RAToEventFrame()
-    ctx = _context(t_ref=1126259462.4, t_event=1264316117.4)
-    # Its float64 image is 6.28318526 (2 pi - 5e-8), which float32 rounds to 2 pi.
-    ra = torch.tensor([1.5881884098052979], dtype=torch.float32)
+    ctx = _context(t_ref=1126259462.4, t_event=1126259462.4 + 3600.0)  # 1 h -> 0.26 rad
+    # Build the input from the rotation itself, so that the test does not depend on the
+    # value astropy gives for the sidereal time. `rotation` is the event-frame image of
+    # ra@t_ref = 0. One float32 step below it (3e-8 at 0.26 rad), the training-frame
+    # image is 1.5e-8 to 4.5e-8 below 2 pi, and float32 rounds everything within 6.4e-8
+    # below 2 pi up to 2 pi.
+    rotation = rp.forward({"ra@t_ref": torch.zeros(1)}, ctx)["ra"]
+    ra = torch.nextafter(rotation, torch.zeros(1))
 
     ra_tref = rp.inverse({"ra": ra}, ctx)["ra@t_ref"]
 
-    assert torch.all((ra_tref >= 0) & (ra_tref < 2 * np.pi))
+    # Exactly 0 (2 pi on the circle). Without the mask in `inverse` this is
+    # float32(2 pi); if the input missed the rounding case it would be the float32 just
+    # below 2 pi.
+    assert torch.all(ra_tref == 0)
     assert not torch.any(torch.isnan(rp.forward({"ra@t_ref": ra_tref}, ctx)["ra"]))
 
 
