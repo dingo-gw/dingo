@@ -2,6 +2,7 @@ import copy
 import math
 import tempfile
 import time
+import warnings
 from collections import namedtuple
 from itertools import product
 
@@ -435,16 +436,29 @@ class Result(DingoDataset):
             else:
                 delta_log_prob_target = 0.0
 
-            # *Un-normalized* log weights are needed to calculate evidence.
+            # *Un-normalized* log weights, log(pi L / q), are needed for the evidence.
             log_weights = (
-                log_prior
-                + np.nan_to_num(log_likelihood)  # NaN = no log_likelihood evaluation
-                + delta_log_prob_target
-                - np.nan_to_num(
-                    log_prob_proposal
-                )  # NaN = outside prior so no synthetic
-                # phase
+                log_prior + log_likelihood + delta_log_prob_target - log_prob_proposal
             )
+            # w = 0 where L was never evaluated (NaN: outside the prior at importance-
+            # sampling time) or q is not finite; N still counts these samples. If the
+            # prior has since been widened, Z then estimates the new prior's evidence
+            # minus the part from the un-evaluated region (a lower bound), and the
+            # posterior is truncated to the evaluated region.
+            missing = log_likelihood.isna() | ~np.isfinite(log_prob_proposal)
+            log_weights = log_weights.where(~missing, -np.inf)
+            # The fraction of proposal samples affected gives the scale; it equals the
+            # missing fraction of the evidence only if their weights would be typical.
+            within_prior = np.isfinite(log_prior + delta_log_prob_target)
+            n = np.sum(missing & within_prior)
+            if n > 0:
+                warnings.warn(
+                    f"{n} of the {np.sum(within_prior)} samples within the prior "
+                    f"({100 * n / np.sum(within_prior):.2g} %) have no likelihood or no "
+                    f"finite proposal density and get zero weight; if a prior update "
+                    f"brought them inside the prior, re-run importance_sample to "
+                    f"evaluate them."
+                )
             self.log_evidence = logsumexp(log_weights) - np.log(self.num_samples)
 
             # Save the *normalized* weights.
