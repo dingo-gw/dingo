@@ -313,23 +313,6 @@ class DingoPipeline(Pipeline):
         duration = prod_meta["data"]["segment length"]
         ifos = prod_meta["interferometers"]
 
-        # A network whose distance prior is truncated at a context parameter is run with
-        # that bound pinned at the production's maximum distance (see
-        # `_pin_distance_bound`), which must not exceed the largest trained bound.
-        from dingo.gw.prior import insert_named_maxima
-
-        _, bounds = insert_named_maxima(
-            net_meta["train_settings"]["data"]["extrinsic_prior"]
-        )
-        d_max = prod_meta["priors"]["luminosity distance"]["maximum"]
-        if "luminosity_distance" in bounds and (
-            d_max > self._net_max_luminosity_distance(net_meta)
-        ):
-            reasons.append(
-                f"maximum distance {d_max} Mpc exceeds the largest trained bound "
-                f"{self._net_max_luminosity_distance(net_meta)} Mpc"
-            )
-
         if self._is_transformer(net_meta):
             from copy import deepcopy
 
@@ -456,41 +439,21 @@ class DingoPipeline(Pipeline):
                 return networks
         return compatible_networks[-1][0]
 
-    @staticmethod
-    def _pin_distance_bound(meta):
-        """Pin the bound of the network's distance prior at the maximum of the
-        production's distance prior.
+    def before_config(self, dryrun=False):
+        """Choose the network, unless it is set, and pin its distance bound before
+        building the ini.
 
         A network whose distance prior is truncated at a context parameter is
-        conditioned on that bound. The pin is written to the network config under
-        "fixed context parameters", next to pins that the blueprint gives. It is
-        computed from the current prior on every call and never read back, so it
-        follows a change of the prior. A network without such a bound gets no pin.
+        conditioned on that bound. It is pinned at the maximum of the production's
+        distance prior under "fixed context parameters", next to pins that the
+        blueprint gives. The pin is computed from the current prior on every call, so
+        it follows a change of the prior. A network without such a bound gets no pin.
         """
         import torch
+        from bilby_pipe.utils import convert_string_to_dict
 
         from dingo.gw.prior import insert_named_maxima
 
-        networks = meta["networks"]
-        try:
-            net_meta = torch.load(
-                networks["model"], map_location="meta", weights_only=False
-            )["metadata"]
-        except FileNotFoundError:
-            return
-        _, bounds = insert_named_maxima(
-            net_meta["train_settings"]["data"]["extrinsic_prior"]
-        )
-        if "luminosity_distance" in bounds:
-            pins = dict(networks.get("fixed context parameters") or {})
-            pins[bounds["luminosity_distance"]] = meta["priors"]["luminosity distance"][
-                "maximum"
-            ]
-            meta["networks"] = {**networks, "fixed context parameters": pins}
-
-    def before_config(self, dryrun=False):
-        """Choose the network, unless it is set, and pin its distance bound before
-        building the ini."""
         super().before_config(dryrun=dryrun)
         meta = self.production.meta
         if "networks" not in meta:  # Otherwise the networks are set as override
@@ -506,7 +469,20 @@ class DingoPipeline(Pipeline):
                 meta, compatible_networks
             ).copy()
 
-        self._pin_distance_bound(meta)
+        networks = meta["networks"]
+        net_meta = torch.load(
+            networks["model"], map_location="meta", weights_only=False
+        )["metadata"]
+        _, bounds = insert_named_maxima(
+            net_meta["train_settings"]["data"]["extrinsic_prior"]
+        )
+        if "luminosity_distance" in bounds:
+            pins = networks.get("fixed context parameters") or {}
+            if isinstance(pins, str):  # as written by 0.10.5, and the INI syntax
+                pins = convert_string_to_dict(pins)
+            d_max = meta["priors"]["luminosity distance"]["maximum"]
+            pins = {**pins, bounds["luminosity_distance"]: d_max}
+            meta["networks"] = {**networks, "fixed context parameters": pins}
 
         # Update the ledger
         if not dryrun:

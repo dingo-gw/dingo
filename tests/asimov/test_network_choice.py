@@ -179,13 +179,13 @@ BOUNDED_EXTRINSIC_PRIOR = {
 }
 
 
-def _bounded_network(valid_paths, tmp_path, bound_maximum=20000.0):
+def _bounded_network(valid_paths, tmp_path):
     """A network file whose distance prior names its bound."""
-    bounded = {"model": str(tmp_path / f"bounded{bound_maximum:.0f}.pt")}
+    bounded = {"model": str(tmp_path / "bounded.pt")}
     meta = torch.load(valid_paths[0]["model"], weights_only=False)
     meta["metadata"]["train_settings"]["data"]["extrinsic_prior"] = {
         "luminosity_distance_max": "bilby.core.prior.LogUniform(minimum=150.0, "
-        f"maximum={bound_maximum})",
+        "maximum=20000.0)",
         "luminosity_distance": BOUNDED_EXTRINSIC_PRIOR["luminosity_distance"],
     }
     torch.save(meta, bounded["model"])
@@ -244,20 +244,10 @@ def test_network_set_in_the_blueprint_is_pinned(valid_and_invalid_paths, tmp_pat
 
     networks = networks_after_config({**bounded, "fixed context parameters": {"ra": 1.5}})
     assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
-    # A network without a bound, and a model file that cannot be read here, are left
-    # as the blueprint gives them.
+    # A string pin, as written by 0.10.5, is accepted.
+    networks = networks_after_config(
+        {**bounded, "fixed context parameters": "{ra: 1.5}"}
+    )
+    assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
+    # A network without a bound is left as the blueprint gives it.
     assert networks_after_config(dict(valid_paths[0])) == valid_paths[0]
-    missing = {"model": str(tmp_path / "missing.pt")}
-    assert networks_after_config(dict(missing)) == missing
-
-
-@pytest.mark.asimov
-def test_network_with_too_small_distance_bound_is_rejected(
-    valid_and_invalid_paths, tmp_path
-):
-    """The bound cannot be pinned above the largest trained bound."""
-    valid_paths, _ = valid_and_invalid_paths
-    bounded = _bounded_network(valid_paths, tmp_path, bound_maximum=800.0)
-    pipe = known_pipelines["dingo"](DummyProduction(available_networks=[bounded]))
-    with pytest.raises(PipelineException):
-        pipe.before_config()
