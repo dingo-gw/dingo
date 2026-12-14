@@ -330,9 +330,10 @@ def test_phase_psi_algebra_matches_brute_force():
     np.testing.assert_allclose(fast, brute, rtol=1e-10, atol=1e-10)
 
 
-def _bns_likelihood_22():
+def _bns_likelihood_22(**likelihood_kwargs):
     """A BNS likelihood whose phase shift is a global exp(2i phase) factor, and a
-    precessing parameter point for it."""
+    precessing parameter point for it. Extra keyword arguments go to the likelihood;
+    the data are the same for every call."""
     domain = UniformFrequencyDomain(f_min=20.0, f_max=512.0, delta_f=1 / 4.0)
     rng = np.random.default_rng(42)
     waveform, asds = {}, {}
@@ -360,6 +361,7 @@ def _bns_likelihood_22():
         data_domain=domain,
         event_data={"waveform": waveform, "asds": asds},
         t_ref=1126259462.4,
+        **likelihood_kwargs,
     )
     assert likelihood.waveform_generator.phase_is_global_factor
     return likelihood, theta
@@ -447,3 +449,33 @@ def test_phase_grid_raise_points_at_the_exact_22_path():
         with pytest.raises(ValueError, match="spin_conversion_phase = 0") as excinfo:
             likelihood.phase_grid_terms(THETA)
         assert ("approximation_22_mode" in str(excinfo.value)) is hinted
+
+
+def test_scan_phase_psi_marginalized_likelihood_matches_phase_marginalized_path():
+    """The chirp-mass scan's likelihood for draws without psi (phase- and
+    psi-marginalized networks) equals the existing phase-marginalized (2, 2)
+    likelihood averaged over the psi grid, and its SNR is that path's SNR maximized
+    over psi."""
+    from scipy.special import logsumexp
+
+    from dingo.gw.inference.scan import _phase_psi_marginalized_log_likelihood
+
+    likelihood, theta = _bns_likelihood_22()
+    theta = {k: v for k, v in theta.items() if k not in ("phase", "psi")}
+    psis = np.arange(16) * np.pi / 16
+    log_likelihood, snr = _phase_psi_marginalized_log_likelihood(
+        likelihood, psis, theta
+    )
+
+    reference, _ = _bns_likelihood_22(
+        phase_marginalization_kwargs={"approximation_22_mode": True}
+    )
+    reference.return_aux_snr = True
+    per_psi = np.array(
+        [reference.log_likelihood({**theta, "psi": psi}) for psi in psis]
+    )
+    np.testing.assert_allclose(
+        log_likelihood, logsumexp(per_psi[:, 0]) - np.log(len(psis)), rtol=1e-10
+    )
+    np.testing.assert_allclose(snr, per_psi[:, 1].max(), rtol=1e-10)
+    assert np.ptp(per_psi[:, 0]) > 1.0  # psi matters, so the average is a real check

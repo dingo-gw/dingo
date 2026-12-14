@@ -15,13 +15,17 @@ with a phase-marginalized likelihood on the (base-domain) event data.
 """
 
 import math
+from functools import partial
 
 import numpy as np
 import pandas as pd
 from bilby.gw.prior import BBHPriorDict
+from bilby.gw.utils import ln_i0
+from scipy.special import logsumexp
 
 from dingo.core.inference.composer import ChainComposer
 from dingo.core.inference.steps import SampleTableFactor
+from dingo.core.multiprocessing import apply_func_with_multiprocessing
 from dingo.gw.gwutils import log_context_parameters
 from dingo.gw.inference.context import GWSamplerContext
 from dingo.gw.inference.sampler import single_network_steps
@@ -71,6 +75,7 @@ def chirp_mass_scan(
     num_samples: int = 10,
     overlap_factor: int = 2,
     block_size: int = 32,
+    num_psi: int = 256,
     num_processes: int = 1,
 ) -> dict:
     """Scan for the trigger chirp mass of an event.
@@ -99,6 +104,10 @@ def chirp_mass_scan(
     block_size : int, default 32
         Grid points per sweep block; bounds the transient memory of the
         row-wise data preparation and the network batch.
+    num_psi : int, default 256
+        Polarization-angle grid points on [0, pi) over which the likelihood is
+        marginalized when the network does not sample psi (psi-marginalized
+        networks). Unused when the draws carry psi.
     num_processes : int, default 1
         Parallel processes for the likelihood evaluations.
 
@@ -170,16 +179,27 @@ def chirp_mass_scan(
         )
 
     # Exact likelihood on the event data -- on the base domain for multibanded
-    # models -- marginalized over the (unsampled) phase.
-    likelihood = context.likelihood(
-        phase_marginalization_kwargs={"approximation_22_mode": True},
-        use_base_domain=hasattr(context.domain, "base_domain"),
-    )
-    likelihood.return_aux_snr = True
+    # models -- marginalized over the (unsampled) phase, and over psi when the
+    # network does not sample it (phase- and psi-marginalized networks).
+    use_base_domain = hasattr(context.domain, "base_domain")
     theta_likelihood = theta[prior_keys]
-    log_likelihood, snr = likelihood.log_likelihood_multi(
-        theta_likelihood, num_processes=num_processes
-    ).T
+    if "psi" in theta_likelihood.columns:
+        likelihood = context.likelihood(
+            phase_marginalization_kwargs={"approximation_22_mode": True},
+            use_base_domain=use_base_domain,
+        )
+        likelihood.return_aux_snr = True
+        log_likelihood, snr = likelihood.log_likelihood_multi(
+            theta_likelihood, num_processes=num_processes
+        ).T
+    else:
+        likelihood = context.likelihood(use_base_domain=use_base_domain)
+        psis = np.arange(num_psi) * np.pi / num_psi
+        log_likelihood, snr = apply_func_with_multiprocessing(
+            partial(_phase_psi_marginalized_log_likelihood, likelihood, psis),
+            theta_likelihood,
+            num_processes=num_processes,
+        ).T
 
     winner = int(np.argmax(log_likelihood))
     samples = theta.assign(log_likelihood=log_likelihood, snr=snr)
@@ -193,6 +213,34 @@ def chirp_mass_scan(
             "num_samples": num_samples,
             "overlap_factor": overlap_factor,
             "block_size": block_size,
+            "num_psi": num_psi if "psi" not in theta_likelihood.columns else None,
             "grid_size": len(grid),
         },
     }
+
+
+def _phase_psi_marginalized_log_likelihood(likelihood, psis, theta):
+    """The (2, 2)-mode log likelihood of one scan draw, marginalized over a uniform
+    phase analytically and over a uniform psi on the grid `psis`, and the matched-
+    filter SNR maximized over both.
+
+    The draw is projected once at psi = 0 and psi = pi / 4 (`phase_psi_terms_22`);
+    at any psi the phase-marginalized likelihood is then, as in
+    `StationaryGaussianGWLikelihood._log_likelihood_phase_marginalized`,
+
+        log L(psi) = log_Zn + ln I0(|(d, h(psi))|) - (h(psi), h(psi)) / 2,
+
+    and the psi marginal is its mean over the grid.
+
+    Returns
+    -------
+    np.ndarray
+        [log_likelihood, snr].
+    """
+    terms = likelihood.terms_22_at_psi(likelihood.phase_psi_terms_22(theta), psis)
+    d_inner_h = np.abs(terms["d_inner_h"])
+    h_inner_h = terms["h_inner_h"]
+    log_l = likelihood.log_Zn + ln_i0(d_inner_h) - h_inner_h / 2
+    log_likelihood = logsumexp(log_l) - np.log(len(psis))
+    snr = np.max(d_inner_h / np.sqrt(h_inner_h))
+    return np.array([log_likelihood, snr])
