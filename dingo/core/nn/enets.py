@@ -141,6 +141,43 @@ class LinearProjectionRB(nn.Module):
             layer.weight.data[:n, k : 2 * k] = -torch.transpose(V_imag, 1, 0)
             layer.weight.data[n:, k : 2 * k] = torch.transpose(V_real, 1, 0)
 
+    def mask_strain_gradients(self, enabled: bool, optimizer=None):
+        """
+        Keep the strain columns of the weights (channels 0 and 1, where the reduced
+        basis sits) fixed while the auxiliary columns (e.g. the ASD) and the biases
+        train, by zeroing their gradients with a hook. Unlike requires_grad = False,
+        this leaves the set of trainable parameters unchanged, so it also works under
+        DDP. Calling it again replaces the previous setting.
+
+        Zero gradients keep a weight fixed only if the optimizer state for it is zero
+        and there is no weight decay. With an optimizer, its state for the strain
+        columns is therefore zeroed (a stale momentum would keep moving them), and
+        weight decay raises an error.
+        """
+        for handle in getattr(self, "_strain_mask_handles", []):
+            handle.remove()
+        self._strain_mask_handles = []
+        if not enabled:
+            return
+        if optimizer is not None and any(
+            group.get("weight_decay", 0) for group in optimizer.param_groups
+        ):
+            raise ValueError(
+                "Masking the strain gradients of the RB layer requires an optimizer "
+                "without weight decay, which would still move the masked weights."
+            )
+        n = 2 * self.num_bins  # the input is flattened channel by channel
+        for layer in self.layers_rb:
+            self._strain_mask_handles.append(
+                layer.weight.register_hook(
+                    lambda g: torch.cat((torch.zeros_like(g[:, :n]), g[:, n:]), dim=1)
+                )
+            )
+            if optimizer is not None:
+                for value in optimizer.state.get(layer.weight, {}).values():
+                    if torch.is_tensor(value) and value.shape == layer.weight.shape:
+                        value[:, :n] = 0
+
     def forward(self, x, **_):
         """RB projection. Additional kwargs (like context) are ignored."""
         if x.shape[1:] != (self.num_blocks, self.num_channels, self.num_bins):
