@@ -440,33 +440,64 @@ class DingoPipeline(Pipeline):
         return compatible_networks[-1][0]
 
     def before_config(self, dryrun=False):
-        """Parse available networks before building the ini."""
+        """Choose the network and pin its distance bound before building the ini, at
+        every build.
+
+        The choice is written to `selected networks`, which the template reads.
+        `networks` stays the blueprint's key alone, so the plugin never reads its own
+        stored choice back as one set by hand, and the choice follows a later change of
+        the production's settings.
+
+        A network whose distance prior is truncated at a context parameter is
+        conditioned on that bound. It is pinned at the maximum of the production's
+        distance prior under "fixed context parameters", next to pins that the
+        blueprint gives. A network without such a bound gets no pin.
+        """
+        import torch
+        from bilby_pipe.utils import convert_string_to_dict
+
+        from dingo.gw.prior import insert_named_maxima
+
         super().before_config(dryrun=dryrun)
         meta = self.production.meta
         if "networks" in meta:  # Set networks as override
-            return
-        if "available networks" not in meta:
+            networks = meta["networks"]
+            if "available networks" in meta:
+                self.logger.warning(
+                    "'networks' is set and overrides the selection from 'available "
+                    "networks'. If it was written by an earlier build rather than by "
+                    "hand, remove it so that the network is chosen for the current "
+                    "settings."
+                )
+        elif "available networks" not in meta:
             raise ValueError(
                 "Neither 'networks' nor 'available networks' found in production "
                 "metadata. Set one of these in the analysis or configuration blueprint."
             )
+        else:
+            compatible_networks = self._filter_compatible_networks(meta)
+            networks = self._select_preferred_network(meta, compatible_networks)
 
-        compatible_networks = self._filter_compatible_networks(meta)
-        networks = self._select_preferred_network(meta, compatible_networks)
-        net_meta = next(m for n, m in compatible_networks if n is networks)
-        networks = networks.copy()
-        # A network whose distance prior is truncated at a context parameter is run with
-        # that bound pinned at the maximum of the production's distance prior.
-        from dingo.gw.prior import insert_named_maxima
-
+        # Copied, so that the pin cannot reach the blueprint's own key.
+        networks = dict(networks)
+        net_meta = torch.load(
+            networks["model"], map_location="meta", weights_only=False
+        )["metadata"]
         _, bounds = insert_named_maxima(
             net_meta["train_settings"]["data"]["extrinsic_prior"]
         )
         if "luminosity_distance" in bounds:
+            fixed_context_parameters = networks.get("fixed context parameters") or {}
+            if isinstance(fixed_context_parameters, str):  # as by 0.10.5, INI syntax
+                fixed_context_parameters = convert_string_to_dict(
+                    fixed_context_parameters
+                )
+            else:  # Copied, so that the blueprint's own mapping is not changed.
+                fixed_context_parameters = dict(fixed_context_parameters)
             d_max = meta["priors"]["luminosity distance"]["maximum"]
-            pin = f"{bounds['luminosity_distance']}: {d_max}"
-            networks["fixed context parameters"] = "{" + pin + "}"
-        meta["networks"] = networks
+            fixed_context_parameters[bounds["luminosity_distance"]] = d_max
+            networks["fixed context parameters"] = fixed_context_parameters
+        meta["selected networks"] = networks
 
         # Update the ledger
         if not dryrun:

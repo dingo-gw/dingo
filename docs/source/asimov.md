@@ -76,6 +76,12 @@ covering the production prior, falling back to the largest available maximum.
 Duplicate maxima are ambiguous and raise an error. An explicit `networks` override
 bypasses automatic selection; set `model init` to `None` yourself for a transformer.
 
+You set `networks` or `available networks`, never `selected networks`. The plugin
+writes `selected networks` at every build (your `networks`, or its choice from
+`available networks`, plus the distance pin), and the INI template reads it. Anything
+you write there is overwritten. A production built with an earlier version may carry
+a `networks` entry written by the plugin; remove it to let the network be chosen again.
+
 We have now applied all the settings to GW150914 and are ready 
 to begin the asimov run! Start by creating the .ini file using 
 

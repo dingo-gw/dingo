@@ -151,7 +151,7 @@ def test_valid_networks(valid_and_invalid_paths):
     for path in valid_paths:
         pipe = known_pipelines["dingo"](DummyProduction(available_networks=[path]))
         pipe.before_config()
-        assert path["model"] == pipe.production.meta["networks"]["model"], \
+        assert path["model"] == pipe.production.meta["selected networks"]["model"], \
             f"Network {path['model']} should be valid and have 'network' key"
 
 @pytest.mark.asimov
@@ -168,8 +168,45 @@ def test_network_preference(valid_and_invalid_paths):
     valid_paths, _ = valid_and_invalid_paths
     pipe = known_pipelines["dingo"](DummyProduction(available_networks=valid_paths))
     pipe.before_config()
-    assert valid_paths[0]["model"] == pipe.production.meta["networks"]["model"]
+    assert valid_paths[0]["model"] == pipe.production.meta["selected networks"]["model"]
 
+
+@pytest.mark.asimov
+def test_network_choice_follows_a_later_change_of_the_prior(valid_and_invalid_paths):
+    """The choice is made again at every build, so a production whose distance prior
+    grows after a first build does not keep the network chosen for the old prior. That
+    network's samples would stop at its own maximum, truncating the posterior with
+    nothing raised: `dingo_pipe` does not compare the two priors for a network without a
+    named bound. The choice is kept apart from `networks`, which the plugin never writes,
+    so a stored choice is never read back as one set by hand.
+    """
+    valid_paths, _ = valid_and_invalid_paths
+    pipe = known_pipelines["dingo"](DummyProduction(available_networks=valid_paths))
+
+    # The production's prior reaches 1000 Mpc, so the 1000 Mpc network is the tightest
+    # that covers it.
+    pipe.before_config()
+    assert pipe.production.meta["selected networks"]["model"] == valid_paths[0]["model"]
+    assert "networks" not in pipe.production.meta
+
+    # Raised past that network's maximum, the 2000 Mpc network is chosen instead.
+    pipe.production.meta["priors"]["luminosity distance"]["maximum"] = 1500
+    pipe.before_config()
+    assert pipe.production.meta["selected networks"]["model"] == valid_paths[1]["model"]
+
+
+@pytest.mark.asimov
+def test_networks_set_by_hand_still_overrules_the_choice(valid_and_invalid_paths):
+    """`networks` remains the blueprint's own key: set by hand it is used as given, even
+    when `available networks` would choose another one."""
+    valid_paths, _ = valid_and_invalid_paths
+    production = DummyProduction(available_networks=valid_paths)
+    production.meta["networks"] = {"model": valid_paths[1]["model"]}
+    pipe = known_pipelines["dingo"](production)
+
+    pipe.before_config()
+
+    assert pipe.production.meta["selected networks"]["model"] == valid_paths[1]["model"]
 
 
 BOUNDED_EXTRINSIC_PRIOR = {
@@ -179,33 +216,82 @@ BOUNDED_EXTRINSIC_PRIOR = {
 }
 
 
-@pytest.mark.asimov
-def test_network_with_distance_bound_gets_the_bound_pinned(valid_and_invalid_paths, tmp_path):
-    """A network whose distance prior names its bound covers distances up to the largest
-    bound, and is run with the bound pinned at the production's distance maximum."""
-
-    valid_paths, _ = valid_and_invalid_paths
+def _bounded_network(valid_paths, tmp_path):
+    """A network file whose distance prior names its bound."""
     bounded = {"model": str(tmp_path / "bounded.pt")}
     meta = torch.load(valid_paths[0]["model"], weights_only=False)
-    meta["metadata"]["train_settings"]["data"]["extrinsic_prior"] = BOUNDED_EXTRINSIC_PRIOR
+    meta["metadata"]["train_settings"]["data"]["extrinsic_prior"] = {
+        "luminosity_distance_max": "bilby.core.prior.LogUniform(minimum=150.0, "
+        "maximum=20000.0)",
+        "luminosity_distance": BOUNDED_EXTRINSIC_PRIOR["luminosity_distance"],
+    }
     torch.save(meta, bounded["model"])
+    return bounded
 
-    # Alone, the network is chosen and pinned.
+
+PIN = "luminosity_distance_max"
+
+
+@pytest.mark.asimov
+def test_network_with_distance_bound_is_pinned_at_the_prior_maximum(
+    valid_and_invalid_paths, tmp_path
+):
+    """A network whose distance prior names its bound covers distances up to the largest
+    bound. Its bound is pinned at the production's distance maximum, and the pin
+    follows a later change of that maximum."""
+    valid_paths, _ = valid_and_invalid_paths
+    bounded = _bounded_network(valid_paths, tmp_path)
+
     pipe = known_pipelines["dingo"](DummyProduction(available_networks=[bounded]))
     pipe.before_config()
-    networks = pipe.production.meta["networks"]
+    networks = pipe.production.meta["selected networks"]
     assert networks["model"] == bounded["model"]
-    assert networks["fixed context parameters"] == (
-        "{luminosity_distance_max: 1000}"
-    )
+    assert networks["fixed context parameters"] == {PIN: 1000}
     assert "fixed context parameters" not in bounded
 
+    # The choice is now in the ledger. A changed prior still moves the pin.
+    pipe.production.meta["priors"]["luminosity distance"]["maximum"] = 500
+    pipe.before_config()
+    networks = pipe.production.meta["selected networks"]
+    assert networks["fixed context parameters"] == {PIN: 500}
+
     # Among others, the network with the tightest sufficient maximum is still preferred,
-    # and it gets no pin.
+    # and a network without a bound gets no pin.
     pipe = known_pipelines["dingo"](
         DummyProduction(available_networks=[bounded, valid_paths[0]])
     )
     pipe.before_config()
-    networks = pipe.production.meta["networks"]
+    networks = pipe.production.meta["selected networks"]
     assert networks["model"] == valid_paths[0]["model"]
     assert "fixed context parameters" not in networks
+
+
+@pytest.mark.asimov
+def test_network_set_in_the_blueprint_is_pinned(valid_and_invalid_paths, tmp_path):
+    """The bound is also pinned when the blueprint sets the network itself. Other pins
+    of the blueprint are kept."""
+    valid_paths, _ = valid_and_invalid_paths
+    bounded = _bounded_network(valid_paths, tmp_path)
+
+    def networks_after_config(networks):
+        production = DummyProduction()
+        production.meta["networks"] = networks
+        pipe = known_pipelines["dingo"](production)
+        pipe.before_config()
+        return pipe.production.meta["selected networks"]
+
+    blueprint = {**bounded, "fixed context parameters": {"ra": 1.5}}
+    networks = networks_after_config(blueprint)
+    assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
+    assert blueprint["fixed context parameters"] == {"ra": 1.5}
+    # Pins given as a string, as 0.10.5 stored them, are accepted. A pin of the bound
+    # among them is replaced.
+    networks = networks_after_config(
+        {
+            **bounded,
+            "fixed context parameters": "{ra: 1.5, luminosity_distance_max: 2000}",
+        }
+    )
+    assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
+    # A network without a bound is left as the blueprint gives it.
+    assert networks_after_config(dict(valid_paths[0])) == valid_paths[0]
