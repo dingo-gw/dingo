@@ -284,9 +284,13 @@ def test_network_set_in_the_blueprint_is_pinned(valid_and_invalid_paths, tmp_pat
     networks = networks_after_config(blueprint)
     assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
     assert blueprint["fixed context parameters"] == {"ra": 1.5}
-    # A string pin, as written by 0.10.5, is accepted.
+    # Pins given as a string, as 0.10.5 stored them, are accepted. A pin of the bound
+    # among them is replaced.
     networks = networks_after_config(
-        {**bounded, "fixed context parameters": "{ra: 1.5}"}
+        {
+            **bounded,
+            "fixed context parameters": "{ra: 1.5, luminosity_distance_max: 2000}",
+        }
     )
     assert networks["fixed context parameters"] == {"ra": 1.5, PIN: 1000}
     # A network without a bound is left as the blueprint gives it.
