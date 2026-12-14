@@ -463,10 +463,6 @@ class DingoPipeline(Pipeline):
         if "networks" in meta:  # Set networks as override
             networks = meta["networks"]
             if "available networks" in meta:
-                # The only state in which the override suppresses a selection, and the
-                # signature of a choice written to `networks` by an earlier version of
-                # the plugin. Such a choice does not follow a change of the settings,
-                # and nothing downstream compares the two priors.
                 self.logger.warning(
                     "'networks' is set and overrides the selection from 'available "
                     "networks'. If it was written by an earlier build rather than by "
@@ -491,14 +487,16 @@ class DingoPipeline(Pipeline):
             net_meta["train_settings"]["data"]["extrinsic_prior"]
         )
         if "luminosity_distance" in bounds:
-            pins = networks.get("fixed context parameters") or {}
-            if isinstance(pins, str):  # as written by 0.10.5, and the INI syntax
-                pins = convert_string_to_dict(pins)
+            fixed_context_parameters = networks.get("fixed context parameters") or {}
+            if isinstance(fixed_context_parameters, str):  # as by 0.10.5, INI syntax
+                fixed_context_parameters = convert_string_to_dict(
+                    fixed_context_parameters
+                )
+            else:  # Copied, so that the blueprint's own mapping is not changed.
+                fixed_context_parameters = dict(fixed_context_parameters)
             d_max = meta["priors"]["luminosity distance"]["maximum"]
-            networks["fixed context parameters"] = {
-                **pins,
-                bounds["luminosity_distance"]: d_max,
-            }
+            fixed_context_parameters[bounds["luminosity_distance"]] = d_max
+            networks["fixed context parameters"] = fixed_context_parameters
         meta["selected networks"] = networks
 
         # Update the ledger
