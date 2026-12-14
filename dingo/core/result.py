@@ -855,7 +855,10 @@ class Result(DingoDataset):
         if "log_likelihood" in theta:
             log_prob_proposal = theta["log_prob"].to_numpy()
             if "delta_log_prob_target" in theta:
-                log_prob_proposal -= theta["delta_log_prob_target"].to_numpy()
+                # Not in place: with pandas >= 3, to_numpy() returns a read-only array.
+                log_prob_proposal = (
+                    log_prob_proposal - theta["delta_log_prob_target"].to_numpy()
+                )
 
             log_prior = theta["log_prior"].to_numpy()
             log_likelihood = theta["log_likelihood"].to_numpy()
@@ -886,7 +889,7 @@ class Result(DingoDataset):
         if "weights" in theta and "log_prob" in theta:
             x = theta["log_prob"].to_numpy()
             y = theta["weights"].to_numpy()
-            y /= y.mean()
+            y = y / y.mean()
 
             plt.figure(figsize=(6 * golden, 6))
             plt.xlabel("proposal log_prob")

@@ -440,14 +440,18 @@ class DingoPipeline(Pipeline):
         return compatible_networks[-1][0]
 
     def before_config(self, dryrun=False):
-        """Choose the network, unless it is set, and pin its distance bound before
-        building the ini.
+        """Choose the network and pin its distance bound before building the ini, at
+        every build.
+
+        The choice is written to `selected networks`, which the template reads.
+        `networks` stays the blueprint's key alone, so the plugin never reads its own
+        stored choice back as one set by hand, and the choice follows a later change of
+        the production's settings.
 
         A network whose distance prior is truncated at a context parameter is
         conditioned on that bound. It is pinned at the maximum of the production's
         distance prior under "fixed context parameters", next to pins that the
-        blueprint gives. The pin is computed from the current prior on every call, so
-        it follows a change of the prior. A network without such a bound gets no pin.
+        blueprint gives. A network without such a bound gets no pin.
         """
         import torch
         from bilby_pipe.utils import convert_string_to_dict
@@ -456,20 +460,30 @@ class DingoPipeline(Pipeline):
 
         super().before_config(dryrun=dryrun)
         meta = self.production.meta
-        if "networks" not in meta:  # Otherwise the networks are set as override
-            if "available networks" not in meta:
-                raise ValueError(
-                    "Neither 'networks' nor 'available networks' found in production "
-                    "metadata. Set one of these in the analysis or configuration "
-                    "blueprint."
+        if "networks" in meta:  # Set networks as override
+            networks = meta["networks"]
+            if "available networks" in meta:
+                # The only state in which the override suppresses a selection, and the
+                # signature of a choice written to `networks` by an earlier version of
+                # the plugin. Such a choice does not follow a change of the settings,
+                # and nothing downstream compares the two priors.
+                self.logger.warning(
+                    "'networks' is set and overrides the selection from 'available "
+                    "networks'. If it was written by an earlier build rather than by "
+                    "hand, remove it so that the network is chosen for the current "
+                    "settings."
                 )
-
+        elif "available networks" not in meta:
+            raise ValueError(
+                "Neither 'networks' nor 'available networks' found in production "
+                "metadata. Set one of these in the analysis or configuration blueprint."
+            )
+        else:
             compatible_networks = self._filter_compatible_networks(meta)
-            meta["networks"] = self._select_preferred_network(
-                meta, compatible_networks
-            ).copy()
+            networks = self._select_preferred_network(meta, compatible_networks)
 
-        networks = meta["networks"]
+        # Copied, so that the pin cannot reach the blueprint's own key.
+        networks = dict(networks)
         net_meta = torch.load(
             networks["model"], map_location="meta", weights_only=False
         )["metadata"]
@@ -481,8 +495,11 @@ class DingoPipeline(Pipeline):
             if isinstance(pins, str):  # as written by 0.10.5, and the INI syntax
                 pins = convert_string_to_dict(pins)
             d_max = meta["priors"]["luminosity distance"]["maximum"]
-            pins = {**pins, bounds["luminosity_distance"]: d_max}
-            meta["networks"] = {**networks, "fixed context parameters": pins}
+            networks["fixed context parameters"] = {
+                **pins,
+                bounds["luminosity_distance"]: d_max,
+            }
+        meta["selected networks"] = networks
 
         # Update the ledger
         if not dryrun:

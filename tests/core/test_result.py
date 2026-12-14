@@ -692,3 +692,38 @@ def test_importance_sample_ignores_cache_with_likelihood_options(
     np.testing.assert_allclose(
         result.samples["log_likelihood"].to_numpy()[:4], [0.0, -0.5, -2.0, -4.5]
     )
+
+
+def test_plots_do_not_modify_arrays_from_pandas(tmp_path, monkeypatch):
+    """With pandas >= 3, Series.to_numpy() returns a read-only array, so plot_weights
+    and plot_log_probs must not modify theirs in place. The read-only arrays are
+    emulated here, so that the test does not depend on the pandas version."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    to_numpy = pd.Series.to_numpy
+
+    def read_only_to_numpy(self, *args, **kwargs):
+        array = to_numpy(self, *args, **kwargs).copy()
+        array.flags.writeable = False
+        return array
+
+    monkeypatch.setattr(pd.Series, "to_numpy", read_only_to_numpy)
+    n = 8
+    result = make_result(
+        pd.DataFrame(
+            {
+                "x": np.arange(n, dtype=float),
+                "log_prob": np.linspace(-3.0, 0.0, n),
+                "delta_log_prob_target": np.zeros(n),
+                "log_prior": np.zeros(n),
+                "log_likelihood": np.linspace(-2.0, 0.0, n),
+                "weights": np.linspace(0.5, 1.5, n),
+            }
+        )
+    )
+    result.log_evidence = -1.0
+    result.plot_weights(tmp_path / "weights.png")
+    result.plot_log_probs(tmp_path / "log_probs.png")
+    assert (tmp_path / "weights.png").exists()
+    assert (tmp_path / "log_probs.png").exists()

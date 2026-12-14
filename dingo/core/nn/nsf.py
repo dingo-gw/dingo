@@ -16,6 +16,26 @@ from dingo.core.nn.resnet import DenseResidualNet, check_norm_option
 from typing import Union, Callable, Tuple, Optional
 
 
+class DingoLULinear(transforms.LULinear):
+    """glasflow's LULinear, run in fp32 also under autocast.
+
+    Autocast would run its matrix product in reduced precision, and since the spline
+    transforms return the dtype of their inputs, the flow variable and the
+    log-determinant would then stay in reduced precision through the rest of the flow.
+    Without autocast nothing changes.
+    """
+
+    def forward(self, inputs, context=None):
+        """Forward transform in the parameter dtype (fp32), also under autocast."""
+        with torch.autocast(inputs.device.type, enabled=False):
+            return super().forward(inputs.to(self.bias.dtype), context)
+
+    def inverse(self, inputs, context=None):
+        """Inverse transform in the parameter dtype (fp32), also under autocast."""
+        with torch.autocast(inputs.device.type, enabled=False):
+            return super().inverse(inputs.to(self.bias.dtype), context)
+
+
 def create_linear_transform(param_dim: int):
     """
     Create the composite linear transform PLU.
@@ -29,7 +49,7 @@ def create_linear_transform(param_dim: int):
     return transforms.CompositeTransform(
         [
             transforms.RandomPermutation(features=param_dim),
-            transforms.LULinear(param_dim, identity_init=True),
+            DingoLULinear(param_dim, identity_init=True),
         ]
     )
 
@@ -43,6 +63,7 @@ def create_base_transform(
     activation: str = "relu",
     dropout_probability: float = 0.0,
     norm: Optional[str] = None,
+    context_at_input: bool = False,
     num_bins: int = 8,
     tail_bound: float = 1.0,
     apply_unconditional_transform: bool = False,
@@ -87,6 +108,13 @@ def create_base_transform(
         Normalization used in the conditioner network: "BatchNorm", "LayerNorm"
         or None. "LayerNorm" uses DenseResidualNet instead of glasflow's
         ResidualNet (rq-coupling only).
+    context_at_input : bool
+        LayerNorm conditioner only: also concatenate the context to the input of
+        DenseResidualNet's initial layer, as glasflow's ResidualNet (used for the
+        other norm options) always does. If False, context enters only via the
+        per-block GLU gating, as in the published Dingo-T1 network. False is the
+        default for checkpoints saved without the key; new models get True from
+        autocomplete_model_kwargs unless the settings specify it.
     num_bins : int
         Number of bins for the spline.
     tail_bound : float
@@ -112,9 +140,10 @@ def create_base_transform(
             mask = nflows.utils.create_alternating_binary_mask(
                 param_dim, even=(i % 2 == 0)
             )
-        # DenseResidualNet supports LayerNorm. Unlike glasflow's ResidualNet it does
-        # not concatenate the context to the initial layer's input; context enters
-        # only via the per-block GLU gating (see its docstring). glasflow's ResidualNet
+        # DenseResidualNet supports LayerNorm. Unlike glasflow's ResidualNet it
+        # concatenates the context to the initial layer's input only with
+        # context_at_input; otherwise context enters only via the per-block GLU
+        # gating (see its docstring). glasflow's ResidualNet
         # is kept for the other norm options for backward compatibility: it names its
         # layers differently, so old checkpoints cannot be loaded into
         # DenseResidualNet.
@@ -128,6 +157,7 @@ def create_base_transform(
                     activation=activation_fn,
                     dropout=dropout_probability,
                     norm=norm,
+                    context_at_input=context_at_input,
                 )
             )
         else:

@@ -1,7 +1,7 @@
 import pytest
 import torch
 import torch.nn as nn
-from glasflow.nflows.nn.nets.resnet import ResidualBlock
+from glasflow.nflows.nn.nets.resnet import ResidualBlock, ResidualNet
 from torch.nn import functional as F
 
 from dingo.core.nn.resnet import DenseResidualNet, LinearLayer, MyResidualBlock
@@ -125,3 +125,35 @@ def test_dense_residual_net_exposes_hidden_features_for_uniform_widths():
     assert not hasattr(
         DenseResidualNet(4, 6, (8, 16), activation=F.relu), "hidden_features"
     )
+
+
+def test_context_at_input_matches_glasflow_residual_net():
+    """With context_at_input, DenseResidualNet wires the context exactly as glasflow's
+    ResidualNet (the BatchNorm / no-norm NSF conditioner): concatenated to the
+    initial layer's input and GLU-gated in every block. Same weights, same output."""
+    torch.manual_seed(0)
+    ref = ResidualNet(6, 3, hidden_features=8, context_features=2, num_blocks=3)
+    net = DenseResidualNet(
+        6, 3, (8, 8, 8), F.relu, norm=None, context_features=2, context_at_input=True
+    )
+    net.initial_layer.load_state_dict(ref.initial_layer.state_dict())
+    for block, ref_block in zip(net.blocks, ref.blocks):
+        block.load_state_dict(ref_block.state_dict())
+    net.resize_layers[-1].load_state_dict(ref.final_layer.state_dict())
+    x, c = torch.randn(5, 6), torch.randn(5, 2)
+    torch.testing.assert_close(net(x, c), ref(x, c))
+    # Without it, the initial layer sees only the input (GLU gating only).
+    assert (
+        DenseResidualNet(6, 3, (8,), context_features=2).initial_layer.in_features == 6
+    )
+
+
+def test_nsf_layer_norm_conditioner_takes_context_at_input_from_settings():
+    """base_transform_kwargs' context_at_input reaches the LayerNorm conditioner."""
+    from dingo.core.nn.nsf import create_base_transform
+
+    for context_at_input, in_features in [(False, 2), (True, 2 + 3)]:
+        transform = create_base_transform(
+            0, 4, context_dim=3, norm="LayerNorm", context_at_input=context_at_input
+        )
+        assert transform.transform_net.initial_layer.in_features == in_features

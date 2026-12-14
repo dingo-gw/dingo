@@ -79,6 +79,7 @@ def autocomplete_model_kwargs(model_kwargs: dict, data_sample: list):
       network concatenates to the embedded data (0 if there are none)
     * set context dim of posterior model to output dim of embedding net + number of
       context parameters
+    * set context_at_input of a LayerNorm flow conditioner to True, unless specified
 
     Parameters
     ----------
@@ -93,6 +94,14 @@ def autocomplete_model_kwargs(model_kwargs: dict, data_sample: list):
         followed by one more element, the context parameters, if the model has any.
     """
     model_kwargs["posterior_kwargs"]["input_dim"] = len(data_sample[0])
+
+    # Default for new models only: a checkpoint without the key was trained with
+    # the context in the GLU gates alone (the default of create_base_transform).
+    base_transform_kwargs = model_kwargs["posterior_kwargs"].get(
+        "base_transform_kwargs", {}
+    )
+    if base_transform_kwargs.get("norm") == "LayerNorm":
+        base_transform_kwargs.setdefault("context_at_input", True)
 
     embedding_type = (model_kwargs.get("embedding_type") or "resnet").lower()
     num_data_inputs = 3 if embedding_type == "transformer" else 1
