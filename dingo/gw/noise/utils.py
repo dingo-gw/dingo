@@ -1,6 +1,7 @@
 import argparse
 import os.path
 import pickle
+import time
 from io import StringIO
 from os.path import join
 from os.path import isfile
@@ -24,6 +25,12 @@ CATALOGS = [
     "GWTC-4.1",  # O4a; supersedes GWTC-4.0
     "GWTC-5.0",  # O4b
 ]
+
+"""
+Attempts per catalogue. The GWOSC API times out after 10 s and does not retry,
+while fetching all catalogues normally takes about 5 s in total.
+"""
+GWOSC_FETCH_ATTEMPTS = 3
 
 """
 Contains links for PSD segment lists with quality label BURST_CAT2 from the Gravitational Wave Open Science Center.
@@ -96,9 +103,27 @@ def psd_data_path(data_dir, run, detector):
 
 
 def get_event_gps_times():
+    """GPS times of the confident events, to keep them out of the estimated PSDs.
+
+    A stalled request is retried, since GWOSC's own client does not: one slow
+    response would otherwise abort the whole ASD dataset generation. An HTTP error,
+    such as a catalogue that does not exist, is not retried.
+    """
     event_list = []
     for catalogue in CATALOGS:
-        events = EventTable.fetch_open_data(catalogue)
+        for attempt in range(1, GWOSC_FETCH_ATTEMPTS + 1):
+            try:
+                events = EventTable.fetch_open_data(catalogue)
+                break
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if attempt == GWOSC_FETCH_ATTEMPTS:
+                    raise
+                print(
+                    f"Fetching {catalogue} from GWOSC failed ({exc!r}). Retrying in "
+                    f"{2 ** attempt} s, attempt {attempt + 1} of "
+                    f"{GWOSC_FETCH_ATTEMPTS}."
+                )
+                time.sleep(2**attempt)
         event_list += list(events["GPS"])
     return event_list
 
@@ -273,7 +298,11 @@ def merge_datasets_cli():
             ]
         else:  # if no time_segments are specified, use the first 'num_parts' ASD datasets
             filenames = sorted(glob.glob(join(file_dir, f"asd_*.hdf5")))
-            num_parts = min(args.num_parts, len(filenames)) if args.num_parts > 0 else len(filenames)
+            num_parts = (
+                min(args.num_parts, len(filenames))
+                if args.num_parts > 0
+                else len(filenames)
+            )
             filenames = filenames[:num_parts]
 
         asd_dataset_list[det] = [ASDDataset(filename) for filename in filenames]

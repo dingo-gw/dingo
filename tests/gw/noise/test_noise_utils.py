@@ -1,9 +1,13 @@
-"""Checks on the static GWOSC URLs and run/detector validation used for ASD datasets."""
+"""Checks on the static GWOSC URLs, run/detector validation and the catalogue
+fetch used for ASD datasets."""
 
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import pytest
+import requests
 
+from dingo.gw.noise import utils
 from dingo.gw.noise.utils import URL_DIRECTORY, get_time_segments
 
 
@@ -49,3 +53,62 @@ def test_unknown_observing_run_is_reported_as_such():
     }
     with pytest.raises(ValueError, match="Unknown observing run"):
         get_time_segments(settings)
+
+
+@pytest.fixture
+def catalogue_fetch(monkeypatch):
+    """Stand in for the GWOSC fetch, recording its calls and skipping the backoff.
+
+    Returns the call log and a setter for an exception that the *first* catalogue
+    raises for its first so many calls, every other catalogue answering at once.
+    """
+    calls = []
+    raises = []
+
+    def fetch_open_data(catalogue):
+        calls.append(catalogue)
+        if (
+            raises
+            and catalogue == utils.CATALOGS[0]
+            and calls.count(catalogue) <= raises[0][1]
+        ):
+            raise raises[0][0]
+        return {"GPS": [1.0]}
+
+    monkeypatch.setattr(
+        utils, "EventTable", SimpleNamespace(fetch_open_data=fetch_open_data)
+    )
+    monkeypatch.setattr(utils.time, "sleep", lambda seconds: None)
+    return calls, lambda exc, times: raises.append((exc, times))
+
+
+def test_a_stalled_catalogue_is_retried(catalogue_fetch):
+    """GWOSC times out after 10 s and does not retry, so dingo has to."""
+    calls, fail = catalogue_fetch
+    first = utils.CATALOGS[0]
+    fail(requests.ReadTimeout("stalled"), utils.GWOSC_FETCH_ATTEMPTS - 1)
+
+    assert utils.get_event_gps_times() == [1.0] * len(utils.CATALOGS)
+    # The last attempt on the first catalogue succeeded, the rest needed one call.
+    assert calls.count(first) == utils.GWOSC_FETCH_ATTEMPTS
+    assert len(calls) == utils.GWOSC_FETCH_ATTEMPTS + len(utils.CATALOGS) - 1
+
+
+def test_a_catalogue_that_never_answers_raises(catalogue_fetch):
+    """Giving up must raise, never return a partial event list."""
+    calls, fail = catalogue_fetch
+    fail(requests.ReadTimeout("stalled"), utils.GWOSC_FETCH_ATTEMPTS)
+
+    with pytest.raises(requests.ReadTimeout):
+        utils.get_event_gps_times()
+    assert len(calls) == utils.GWOSC_FETCH_ATTEMPTS
+
+
+def test_an_http_error_is_not_retried(catalogue_fetch):
+    """A catalogue that does not exist is a bug to surface, not a stall to wait out."""
+    calls, fail = catalogue_fetch
+    fail(requests.HTTPError("404 Not Found"), utils.GWOSC_FETCH_ATTEMPTS)
+
+    with pytest.raises(requests.HTTPError):
+        utils.get_event_gps_times()
+    assert len(calls) == 1
