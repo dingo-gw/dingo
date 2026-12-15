@@ -19,9 +19,12 @@ import math
 import numpy as np
 import pandas as pd
 from bilby.gw.prior import BBHPriorDict
+from bilby.gw.utils import ln_i0
+from scipy.special import logsumexp
 
 from dingo.core.inference.composer import ChainComposer
 from dingo.core.inference.steps import SampleTableFactor
+from dingo.core.multiprocessing import apply_func_with_multiprocessing
 from dingo.gw.gwutils import log_context_parameters
 from dingo.gw.inference.context import GWSamplerContext
 from dingo.gw.inference.sampler import single_network_steps
@@ -71,6 +74,7 @@ def chirp_mass_scan(
     num_samples: int = 10,
     overlap_factor: int = 2,
     block_size: int = 32,
+    num_psi: int = 256,
     num_processes: int = 1,
 ) -> dict:
     """Scan for the trigger chirp mass of an event.
@@ -99,6 +103,9 @@ def chirp_mass_scan(
     block_size : int, default 32
         Grid points per sweep block; bounds the transient memory of the
         row-wise data preparation and the network batch.
+    num_psi : int, default 256
+        Points of the uniform psi grid on [0, pi) over which the likelihood is
+        averaged for networks that do not sample psi. Unused otherwise.
     num_processes : int, default 1
         Parallel processes for the likelihood evaluations.
 
@@ -170,16 +177,37 @@ def chirp_mass_scan(
         )
 
     # Exact likelihood on the event data -- on the base domain for multibanded
-    # models -- marginalized over the (unsampled) phase.
-    likelihood = context.likelihood(
-        phase_marginalization_kwargs={"approximation_22_mode": True},
-        use_base_domain=hasattr(context.domain, "base_domain"),
-    )
-    likelihood.return_aux_snr = True
+    # models -- marginalized over the (unsampled) phase, and over psi for networks
+    # that do not sample it.
+    use_base_domain = hasattr(context.domain, "base_domain")
     theta_likelihood = theta[prior_keys]
-    log_likelihood, snr = likelihood.log_likelihood_multi(
-        theta_likelihood, num_processes=num_processes
-    ).T
+    if "psi" in theta_likelihood.columns:
+        likelihood = context.likelihood(
+            phase_marginalization_kwargs={"approximation_22_mode": True},
+            use_base_domain=use_base_domain,
+        )
+        likelihood.return_aux_snr = True
+        log_likelihood, snr = likelihood.log_likelihood_multi(
+            theta_likelihood, num_processes=num_processes
+        ).T
+    else:
+        # One waveform per draw gives the (2, 2) inner products at every psi, as in
+        # SyntheticPhasePsiFactor. With the phase marginalized analytically,
+        #     log L(psi) = log_Zn + ln I0(|(d, h(psi))|) - (h(psi), h(psi)) / 2,
+        # and the score is its average over a uniform psi grid on [0, pi).
+        likelihood = context.likelihood(use_base_domain=use_base_domain)
+        terms = apply_func_with_multiprocessing(
+            likelihood.phase_psi_terms_22, theta_likelihood, num_processes
+        )
+        terms = {k: np.array([t[k] for t in terms]) for k in ("d_inner_h", "h_inner_h")}
+        terms = likelihood.terms_22_at_psi(terms, np.arange(num_psi) * np.pi / num_psi)
+        d_inner_h, h_inner_h = np.abs(terms["d_inner_h"]), terms["h_inner_h"]
+        log_likelihood = (
+            likelihood.log_Zn
+            + logsumexp(ln_i0(d_inner_h) - h_inner_h / 2, axis=1)
+            - np.log(num_psi)
+        )
+        snr = np.max(d_inner_h / np.sqrt(h_inner_h), axis=1)
 
     winner = int(np.argmax(log_likelihood))
     samples = theta.assign(log_likelihood=log_likelihood, snr=snr)

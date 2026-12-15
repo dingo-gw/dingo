@@ -169,10 +169,22 @@ def _asd_file(path, ufd):
 )
 def trained_bns_model(tmp_path_factory, request):
     """Dataset, ASDs, and a one-epoch model; returns (model path, paths dict)."""
-    tmp_path = tmp_path_factory.mktemp("bns")
+    return _train_bns_model(tmp_path_factory.mktemp("bns"), request.param)
+
+
+@pytest.fixture(scope="module")
+def trained_bns_model_without_psi(tmp_path_factory):
+    """As `trained_bns_model`, for a network that does not sample psi (phase and psi
+    marginalized)."""
+    return _train_bns_model(
+        tmp_path_factory.mktemp("bns_no_psi"), "IMRPhenomXP_NRTidalv3", sample_psi=False
+    )
+
+
+def _train_bns_model(tmp_path, approximant, sample_psi=True):
     ufd_path = tmp_path / "settings_ufd.yaml"
     wfd_settings = copy.deepcopy(WFD_SETTINGS)
-    wfd_settings["waveform_generator"]["approximant"] = request.param
+    wfd_settings["waveform_generator"]["approximant"] = approximant
     with open(ufd_path, "w") as f:
         yaml.dump(wfd_settings, f)
     mfd_path = generate_multibanded_domain_settings(
@@ -190,6 +202,8 @@ def trained_bns_model(tmp_path_factory, request):
     train_settings = copy.deepcopy(TRAIN_SETTINGS)
     train_settings["data"]["waveform_dataset_path"] = str(tmp_path / "wfd.hdf5")
     train_settings["training"]["stage_0"]["asd_dataset_path"] = asd_path
+    if not sample_psi:
+        train_settings["data"]["inference_parameters"].remove("psi")
     train_dir = tmp_path / "train"
     train_dir.mkdir()
     complete, _, epoch = run_training(
@@ -365,3 +379,56 @@ def test_inference_and_importance_sampling_on_injection(trained_bns_model):
     assert np.isfinite(result.samples["weights"]).all()
     assert result.samples["weights"].sum() > 0
     assert np.isfinite(result.log_evidence)
+
+
+def test_chirp_mass_scan_without_psi(trained_bns_model_without_psi):
+    """The chirp-mass scan runs for a network that does not sample psi, scoring each
+    draw by the phase-marginalized likelihood averaged over the psi grid."""
+    from scipy.special import logsumexp
+
+    from dingo.gw.inference.scan import chirp_mass_scan
+
+    model_path, paths = trained_bns_model_without_psi
+    model = build_model_from_kwargs(
+        filename=model_path, device="cpu", load_training_info=False
+    )
+    injection_generator = Injection.from_posterior_model_metadata(model.metadata)
+    injection_generator.use_base_domain = True
+    injection_generator.asd = ASDDataset(file_name=paths["asd"], ifos=DETECTORS)
+    theta = {k: float(v) for k, v in injection_generator.prior.sample().items()}
+    data = injection_generator.injection(theta)
+
+    num_psi = 16
+    scan = chirp_mass_scan(
+        model,
+        data,
+        fixed_context_parameters={"ra": theta["ra"], "dec": theta["dec"]},
+        num_samples=2,
+        num_psi=num_psi,
+    )
+    samples = scan["samples"]
+    assert "psi" not in samples
+    assert np.isfinite(samples["log_likelihood"]).all()
+    assert np.isfinite(samples["snr"]).all()
+    assert 1.2 <= scan["chirp_mass_trigger"] <= 1.4  # draws are kept inside the prior
+
+    # One draw against the phase-marginalized likelihood, averaged over the psi grid.
+    context = GWSamplerContext.from_model(
+        model, data, fixed_context_parameters={"ra": theta["ra"], "dec": theta["dec"]}
+    )
+    likelihood = context.likelihood(
+        phase_marginalization_kwargs={"approximation_22_mode": True},
+        use_base_domain=True,
+    )
+    draw = {
+        k: float(v)
+        for k, v in samples.iloc[0].items()
+        if k in context.prior and k != "psi"
+    }
+    psis = np.arange(num_psi) * np.pi / num_psi
+    per_psi = [likelihood.log_likelihood({**draw, "psi": psi}) for psi in psis]
+    np.testing.assert_allclose(
+        samples["log_likelihood"].iloc[0],
+        logsumexp(per_psi) - np.log(num_psi),
+        rtol=1e-10,
+    )
