@@ -31,6 +31,8 @@ def _inputs(**overrides):
         plot_node_needed=False,
         plot_pp=False,
         create_summary=False,
+        min_rss=0,
+        result_directory="outdir",
     )
     defaults.update(overrides)
     return types.SimpleNamespace(**defaults)
@@ -78,7 +80,7 @@ def test_get_parallel_list_multiple():
 # ---------------------------------------------------------------------------
 
 _NODE_CLASSES = [
-    "Dag",
+    "PipelineDag",
     "GenerationNode",
     "SamplingNode",
     "ImportanceSamplingNode",
@@ -86,6 +88,7 @@ _NODE_CLASSES = [
     "PlotNode",
     "PlotPPNode",
     "PESummaryNode",
+    "pycondor",  # retry sub-DAGs
 ]
 
 
@@ -105,7 +108,7 @@ def test_generate_dag_creates_generation_and_sampling_nodes():
     assert mocks["GenerationNode"].call_count == 1
     assert mocks["SamplingNode"].call_count == 1
     assert mocks["ImportanceSamplingNode"].call_count == 0
-    assert mocks["Dag"].return_value.build.called
+    assert mocks["PipelineDag"].return_value.build.called
 
 
 def test_generate_dag_one_node_per_simulation():
@@ -145,3 +148,35 @@ def test_generate_dag_creates_plot_and_summary_nodes_when_requested():
     assert mocks["PlotNode"].call_count == 1
     assert mocks["PlotPPNode"].call_count == 1
     assert mocks["PESummaryNode"].call_count == 1
+
+
+def test_generate_dag_adds_a_freshly_seeded_round_per_retry():
+    mocks = _run_generate_dag(
+        _inputs(
+            trigger_time=1126259462.4,
+            importance_sample=True,
+            min_rss=100,
+            max_retries=2,
+            run_local=False,
+            scheduler="condor",
+            submit_directory="submit",
+            sampling_seed=1,
+        )
+    )
+    seeds = [c.args[0].sampling_seed for c in mocks["SamplingNode"].call_args_list]
+    assert seeds == [1, 2, 3]
+    assert mocks["ImportanceSamplingNode"].call_count == 3
+    assert mocks["MergeNode"].call_count == 3  # each round's merge checks the RSS
+
+
+@pytest.mark.parametrize("run_local, scheduler", [(True, "condor"), (False, "slurm")])
+def test_generate_dag_retries_require_condor(run_local, scheduler):
+    inputs = _inputs(
+        importance_sample=True,
+        min_rss=100,
+        max_retries=1,
+        run_local=run_local,
+        scheduler=scheduler,
+    )
+    with pytest.raises(NotImplementedError):
+        generate_dag(inputs)

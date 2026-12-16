@@ -64,6 +64,14 @@ of your network .pt files.
 asimov apply -f ../../analysis_dingo.yaml -e GW150914_095045
 ```
 
+To enable sampling retries, use
+[`analysis_dingo_retries.yaml`](../../examples/asimov/analysis_dingo_retries.yaml)
+instead, replacing its model paths. It explicitly sets `sampler.min rss` and
+`sampler.max retries` to positive values; both default to zero. Retries require
+HTCondor and retry support in both the submit environment and job container.
+With a positive RSS target but zero or omitted `max retries`, RSS is checked
+without starting additional sampling rounds.
+
 Alternatively, provide an `available networks` list of mappings containing `model`
 and, for GNPE, `model init`. Transformer checkpoints are identified from their
 metadata and checked for matching duration and supported detector/frequency masking.
