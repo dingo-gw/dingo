@@ -16,6 +16,7 @@ from threadpoolctl import threadpool_limits
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, DistributedSampler
 
+from dingo.core.nn.enets import LinearProjectionRB
 from dingo.core.nn.compile_utils import (
     compile_network,
     reset_graphs_if_requires_grad_changes,
@@ -321,6 +322,19 @@ def initialize_stage(
             set_requires_grad_flag(
                 pm.network, name_contains="layers_rb", requires_grad=True
             )
+
+    # Keep the strain columns of the RB layer fixed while its ASD columns and biases
+    # train (zero gradients; works under DDP, unlike freeze_rb_layer). Set up again at
+    # every stage start and resume, since hooks are not saved in checkpoints.
+    freeze_rb_strain = stage.get("freeze_rb_strain", False)
+    for module in pm.network.modules():
+        if isinstance(module, LinearProjectionRB):
+            module.mask_strain_gradients(freeze_rb_strain, pm.optimizer)
+    if freeze_rb_strain and print_output:
+        print(
+            "freeze_rb_strain: the strain columns of the RB layer get zero gradients; "
+            "its ASD columns and biases train."
+        )
 
     if print_output:
         print_number_of_model_parameters(pm.network)

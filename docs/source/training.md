@@ -103,7 +103,7 @@ local:
   device: cuda  # Change this to 'cpu' for training without a GPU.
   num_workers: 6
 # num_gpus: 1   # Set to >1 to enable multi-GPU (DDP) training. Requires
-                # freeze_rb_layer: False in all stages. When using
+                # freeze_rb_layer: False in all stages (freeze_rb_strain works). When using
                 # dingo_train_condor, request_gpus is set automatically.
 # ddp_port: 12355  # Rendezvous port for DDP; change when running several jobs on one node.
 # torch_compile: False  # Fuse the network kernels with torch.compile; see the multi-GPU guide.
@@ -146,6 +146,9 @@ asd_dataset_path
 
 freeze_rb_layer
 : Whether to freeze the first layer of the embedding network. This layer is seeded with reduced (SVD) basis vectors, so freezing this layer during pre-training simply projects data onto the basis coefficients. In the fine-tuning stage, when other weights are more stable, unfreezing this can be useful.
+
+freeze_rb_strain
+: (Optional, default False) Keep only the strain part of the first layer fixed: the weights on the real and imaginary strain channels, which hold the reduced basis, get zero gradients, while the weights on the ASD channel and the biases train. The ASD weights start at zero, so the network needs them to learn the ASD dependence when the ASD varies. Freezing the whole layer prevents that, and an unfrozen layer can drift away from the reduced basis. Unlike `freeze_rb_layer`, this works with multi-GPU training. Requires an optimizer without weight decay.
 
 optimizer
 : Specify [optimizer](https://pytorch.org/docs/stable/optim.html) type and parameters such as initial learning rate.

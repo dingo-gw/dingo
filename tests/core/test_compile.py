@@ -3,6 +3,7 @@
 import os
 from datetime import timedelta
 
+import numpy as np
 import pytest
 import torch
 import torch.distributed as dist
@@ -15,6 +16,7 @@ from dingo.core.nn.compile_utils import (
     is_compiled,
     reset_graphs_if_requires_grad_changes,
 )
+from dingo.core.nn.enets import LinearProjectionRB
 from dingo.core.nn.nsf import create_nsf_model
 from dingo.core.posterior_models.normalizing_flow import NormalizingFlowPosteriorModel
 from dingo.core.utils.torchutils import get_ddp_module, unwrap_network
@@ -214,3 +216,64 @@ class TestSingleGpuCacheDir:
         assert inductor.startswith(str(tmp_path))
         assert "rank" not in inductor
         assert os.environ["TRITON_CACHE_DIR"].startswith(inductor)
+
+
+class TestMaskStrainGradients:
+    """LinearProjectionRB.mask_strain_gradients (stage setting freeze_rb_strain)."""
+
+    @staticmethod
+    def _layer():
+        rng = np.random.default_rng(0)
+        V = [
+            np.linalg.qr(rng.normal(size=(16, 4)) + 1j * rng.normal(size=(16, 4)))[0]
+            for _ in range(2)
+        ]
+        return LinearProjectionRB([2, 3, 16], n_rb=4, V_rb_list=V)
+
+    @pytest.mark.parametrize("wrap", ["eager", "compiled", "ddp_compiled"])
+    def test_strain_columns_stay_fixed(self, wrap, request):
+        """Masked, Adam leaves the strain columns bit-identical while the ASD columns
+        and biases train, also when masking after unmasked steps (stale Adam state) on
+        an already traced compiled graph; unmasked, they train again."""
+        torch.manual_seed(0)
+        layer = self._layer()
+        net = layer
+        if wrap == "ddp_compiled":
+            request.getfixturevalue("single_process_group")
+            net = DDP(layer)
+        if wrap != "eager":
+            net = torch.compile(net, backend="aot_eager")
+        opt = torch.optim.Adam(layer.parameters(), lr=1e-2)
+        x, y = torch.randn(32, 2, 3, 16), torch.randn(32, 16)
+        n = 2 * 16  # strain columns: real and imaginary channels
+
+        def train(steps):
+            for _ in range(steps):
+                opt.zero_grad(set_to_none=True)
+                ((net(x) - y) ** 2).mean().backward()
+                opt.step()
+
+        def copies():
+            return [
+                (l.weight.detach().clone(), l.bias.detach().clone())
+                for l in layer.layers_rb
+            ]
+
+        train(3)
+        before = copies()
+        layer.mask_strain_gradients(True, opt)
+        train(3)
+        for l, (w, b) in zip(layer.layers_rb, before):
+            assert torch.equal(l.weight[:, :n], w[:, :n])
+            assert not torch.equal(l.weight[:, n:], w[:, n:])
+            assert not torch.equal(l.bias, b)
+        layer.mask_strain_gradients(False)
+        before = copies()
+        train(1)
+        for l, (w, _) in zip(layer.layers_rb, before):
+            assert not torch.equal(l.weight[:, :n], w[:, :n])
+
+    def test_weight_decay_is_refused(self):
+        layer = self._layer()
+        with pytest.raises(ValueError, match="weight decay"):
+            layer.mask_strain_gradients(True, torch.optim.AdamW(layer.parameters()))
