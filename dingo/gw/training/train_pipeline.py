@@ -436,6 +436,7 @@ def train_stages(
             ),
             automatic_mixed_precision=stage.get("automatic_mixed_precision", False),
             world_size=world_size if world_size is not None else 1,
+            gradient_clip_norm=stage.get("gradient_clip_norm"),
         )
 
         # if test_only, model should not be saved, and run is complete
