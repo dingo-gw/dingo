@@ -30,6 +30,45 @@ from dingo.pipe.parser import create_parser
 logger.name = "dingo_pipe"
 
 
+# Entries of injection-waveform-arguments that are not waveform kwargs of the DINGO
+# waveform generator.
+BILBY_PIPE_WAVEFORM_ARGUMENTS = (
+    "reference_frequency",
+    "waveform_approximant",
+    "minimum_frequency",
+    "maximum_frequency",
+    "catch_waveform_errors",
+    "pn_spin_order",
+    "pn_tidal_order",
+    "pn_phase_order",
+    "pn_amplitude_order",
+    "numerical_relativity_file",
+)
+
+
+def get_injection_waveform_kwargs(injection_waveform_arguments):
+    """
+    Extract the mode array and the waveform kwargs for a DINGO injection from the
+    option injection-waveform-arguments (dict, str or None).
+    """
+    if injection_waveform_arguments is None:
+        return None, {}
+    if isinstance(injection_waveform_arguments, str):
+        injection_waveform_arguments = convert_string_to_dict(
+            injection_waveform_arguments
+        )
+    # A value None is the string "None" when read from an INI file.
+    waveform_kwargs = {
+        k: v
+        for k, v in injection_waveform_arguments.items()
+        if k not in BILBY_PIPE_WAVEFORM_ARGUMENTS and v not in (None, "None")
+    }
+    mode_array = waveform_kwargs.pop("mode_array", None)
+    if mode_array is not None:
+        mode_array = [tuple(int(i) for i in mode) for mode in mode_array]
+    return mode_array, waveform_kwargs
+
+
 class DataGenerationInput(BilbyDataGenerationInput):
     def __init__(self, args, unknown_args, create_data=True):
         self.model = resolve_filename_with_transfer_fallback(args.model) or args.model
@@ -313,6 +352,17 @@ class DataGenerationInput(BilbyDataGenerationInput):
         injection.waveform_generator.approximant_str = waveform_arguments[
             "waveform_approximant"
         ]
+        # Waveform kwargs from injection-waveform-arguments add to the model's.
+        mode_array, waveform_kwargs = get_injection_waveform_kwargs(
+            self.injection_waveform_arguments
+        )
+        if mode_array is not None:
+            injection.waveform_generator.mode_list = mode_array
+        injection.waveform_generator.waveform_kwargs.update(waveform_kwargs)
+        try:
+            injection.waveform_generator._check_waveform_kwargs()
+        except ValueError as e:
+            raise ValueError(f"injection-waveform-arguments: {e}") from e
 
         logger.info("Injecting waveform from DINGO with ")
         logger.info(f"data_domain = {injection.data_domain.domain_dict}")
@@ -324,6 +374,8 @@ class DataGenerationInput(BilbyDataGenerationInput):
             "approximant_str",
             "f_ref",
             "f_start",
+            "mode_list",
+            "waveform_kwargs",
         ]:
             logger.info(f"{prop} = {getattr(injection.waveform_generator, prop)}")
 

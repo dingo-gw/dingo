@@ -108,6 +108,50 @@ SINGLE_OPENMP_THREAD_APPROXIMANTS = frozenset(
 # Created once, since finding the loaded OpenMP libraries takes ~ 2 ms.
 THREADPOOL_CONTROLLER = ThreadpoolController()
 
+# Waveform generator settings that are not waveform kwargs.
+NON_WAVEFORM_KWARGS = frozenset({"new_interface"})
+
+
+def get_lal_params(mode_list: List[Tuple] = None, **waveform_kwargs) -> lal.Dict:
+    """
+    Build the LAL dictionary from the mode list and the waveform kwargs.
+
+    As in Bilby, a keyword `Key` is inserted with LALSimulation's
+    `SimInspiralWaveformParamsInsertKey`. Keywords without such a function, or with
+    value None, are skipped.
+
+    Parameters
+    ----------
+    mode_list : List[Tuple]
+        The (ell, m) modes to include. If None, the mode array is not set.
+    waveform_kwargs
+        Optional LAL waveform parameters.
+
+    Returns
+    -------
+    lal_params : lal.Dict
+    """
+    lal_params = lal.CreateDict()
+    for key, value in waveform_kwargs.items():
+        insert = getattr(LS, f"SimInspiralWaveformParamsInsert{key}", None)
+        if insert is not None and value is not None:
+            insert(lal_params, value)
+    if mode_list is not None:
+        ma = LS.SimInspiralCreateModeArray()
+        for ell, m in mode_list:
+            LS.SimInspiralModeArrayActivateMode(ma, int(ell), int(m))
+        LS.SimInspiralWaveformParamsInsertModeArray(lal_params, ma)
+    return lal_params
+
+
+def unused_lal_params(waveform_kwargs: Dict) -> List[str]:
+    """Return the keys of waveform_kwargs that are not LAL waveform parameters."""
+    return [
+        key
+        for key in waveform_kwargs
+        if not hasattr(LS, f"SimInspiralWaveformParamsInsert{key}")
+    ]
+
 
 class WaveformGenerator:
     """Generate polarizations using LALSimulation routines in the specified domain for a
@@ -148,7 +192,7 @@ class WaveformGenerator:
             EOB waveforms can be generated starting from a lower frequency than f_min.
         mode_list : List[Tuple]
             A list of waveform (ell, m) modes to include when generating
-            the polarizations.
+            the polarizations. Can also be given as mode_array, as in Bilby.
         spin_conversion_phase : float = None
             Value for phiRef when computing cartesian spins from bilby spins via
             bilby_to_lalsimulation_spins. The common convention is to use the value of
@@ -179,16 +223,16 @@ class WaveformGenerator:
             neither determines it, the individual-mode path is used instead, with
             a warning. Approximants without a DFT implementation always use the
             individual-mode path, regardless of this flag.
+        kwargs
+            Optional waveform parameters. As in Bilby, a keyword `Key` is inserted
+            into the LAL dictionary with `SimInspiralWaveformParamsInsertKey`.
         """
         if not isinstance(approximant, str):
             raise ValueError("approximant should be a string, but got", approximant)
         else:
             self.approximant_str = approximant
-            self.lal_params = None
             if approximant in LAL_APPROXIMANTS:
                 self.approximant = LAL_APPROXIMANTS[approximant]
-                if mode_list is not None:
-                    self.lal_params = self.setup_mode_array(mode_list)
             elif self.requires_lal_approximant:
                 raise ValueError(
                     f"LALSimulation implements no waveform called {approximant}. "
@@ -211,7 +255,22 @@ class WaveformGenerator:
         self.transform = transform
         self._spin_conversion_phase = None
         self.spin_conversion_phase = spin_conversion_phase
+
+        # Bilby's name for the mode list is also accepted.
+        mode_array = kwargs.pop("mode_array", None)
+        if mode_array is not None:
+            mode_array = [tuple(int(i) for i in mode) for mode in mode_array]
+            if mode_list is not None and set(map(tuple, mode_list)) != set(mode_array):
+                raise ValueError(
+                    f"mode_list {mode_list} and mode_array {mode_array} differ. "
+                    f"Specify only one of them."
+                )
+            mode_list = mode_array
         self.mode_list = mode_list
+        self.waveform_kwargs = {
+            k: v for k, v in kwargs.items() if k not in NON_WAVEFORM_KWARGS
+        }
+        self._check_waveform_kwargs()
         self.use_dft_phase_decomposition = use_dft_phase_decomposition
 
     @property
@@ -761,26 +820,42 @@ class WaveformGenerator:
         else:
             return lal_parameter_tuple
 
+    def _check_waveform_kwargs(self):
+        """Raise an error for waveform kwargs that LAL does not accept."""
+        unused = unused_lal_params(self.waveform_kwargs)
+        if unused:
+            raise ValueError(
+                f"Unknown waveform kwargs for {self.approximant_str}: {unused}. "
+                f"A waveform kwarg `Key` requires the LALSimulation function "
+                f"SimInspiralWaveformParamsInsertKey."
+            )
+        # Catch values of the wrong type here, not at the first waveform.
+        try:
+            get_lal_params(self.mode_list, **self.waveform_kwargs)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"Invalid waveform kwargs {self.waveform_kwargs} or mode list "
+                f"{self.mode_list} for {self.approximant_str}: {e}"
+            ) from e
+
+    @property
+    def lal_params(self) -> lal.Dict:
+        """LAL dictionary with the mode array and the waveform kwargs. Built on each
+        access, since LAL dictionaries cannot be pickled."""
+        if self.mode_list is None and not self.waveform_kwargs:
+            return None
+        return get_lal_params(self.mode_list, **self.waveform_kwargs)
+
+    @property
+    def _lal_params_for_modes(self) -> lal.Dict:
+        """LAL dictionary for the individual-mode functions: no mode array."""
+        if not self.waveform_kwargs:
+            return None
+        return get_lal_params(**self.waveform_kwargs)
+
     def setup_mode_array(self, mode_list: List[Tuple]) -> lal.Dict:
-        """Define a mode array to select waveform modes
-        to include in the polarizations from a list of modes.
-
-        Parameters
-        ----------
-        mode_list : a list of (ell, m) modes
-
-        Returns
-        -------
-        lal_params:
-            A lal parameter dictionary
-        """
-        lal_params = lal.CreateDict()
-        ma = LS.SimInspiralCreateModeArray()
-        for ell, m in mode_list:
-            LS.SimInspiralModeArrayActivateMode(ma, ell, m)
-            # LS.SimInspiralModeArrayActivateMode(ma, ell, -m)
-        LS.SimInspiralWaveformParamsInsertModeArray(lal_params, ma)
-        return lal_params
+        """Return a LAL dictionary with the mode array for mode_list."""
+        return get_lal_params(mode_list)
 
     def _call_lal(self, function, *args):
         """
@@ -1129,6 +1204,7 @@ class WaveformGenerator:
         if self.approximant in [101]:
             parameters_lal_fd_modes = self._convert_parameters(
                 {**parameters, "f_ref": self.f_ref},
+                self._lal_params_for_modes,
                 target_function="SimInspiralChooseFDModes",
             )
             iota = parameters_lal_fd_modes[14]
@@ -1191,6 +1267,7 @@ class WaveformGenerator:
         if self.approximant in [52, 93]:
             parameters_lal_td_modes, iota = self._convert_parameters(
                 {**parameters, "f_ref": self.f_ref},
+                self._lal_params_for_modes,
                 target_function="SimInspiralChooseTDModes",
             )
             hlm_td = LS.SimInspiralChooseTDModes(*parameters_lal_td_modes)
@@ -1250,9 +1327,26 @@ def _strip_gwsignal_units(parameters_gwsignal):
 class NewInterfaceWaveformGenerator(WaveformGenerator):
     """Generate polarizations using GWSignal routines in the specified domain for a
     single GW coalescence given a set of waveform parameters.
+
+    Waveform kwargs are passed on to the gwsignal generator. This is supported for
+    the models that gwsignal implements itself, such as the SEOBNRv5 family.
     """
 
     requires_lal_approximant = False
+
+    def _check_waveform_kwargs(self):
+        # gwsignal has no list of accepted parameters; it checks them itself.
+        pass
+
+    @property
+    def lal_params(self):
+        # Not used: the waveform kwargs go to gwsignal, see extra_wf_kwargs.
+        return None
+
+    @property
+    def extra_wf_kwargs(self) -> Dict:
+        """Waveform kwargs for the gwsignal generator. lmax_nyquist defaults to 2."""
+        return {"lmax_nyquist": 2, **self.waveform_kwargs}
 
     def __init__(self, **kwargs):
         WaveformGenerator.__init__(self, **kwargs)
@@ -1271,17 +1365,6 @@ class NewInterfaceWaveformGenerator(WaveformGenerator):
         globals()[
             "new_interface_get_waveform_generator"
         ] = gwsignal_get_waveform_generator
-
-        allowed_extra_kwargs = {
-            "postadiabatic",
-            "postadiabatic_type",
-            "lmax_nyquist",
-            "enable_antisymmetric_modes",
-            "antisymmetric_modes_hm",
-        }
-        extra_wf_kwargs = {k: v for k, v in kwargs.items() if k in allowed_extra_kwargs}
-        extra_wf_kwargs["lmax_nyquist"] = kwargs.get("lmax_nyquist", 2)
-        self.extra_wf_kwargs = extra_wf_kwargs
 
     @property
     def domain(self):
