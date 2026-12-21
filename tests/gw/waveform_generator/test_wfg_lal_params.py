@@ -224,6 +224,13 @@ def test_waveform_kwargs_for_gwsignal(domain):
     parameters = wfg._convert_parameters({**PARAMETERS, "f_ref": 20.0})
     assert parameters["postadiabatic"] is True
 
+    # A gwsignal keyword that is also the name of a LAL parameter is not inserted
+    # into a LAL dictionary.
+    wfg = NewInterfaceWaveformGenerator(**kwargs, ModeArray=[(2, 2)])
+    assert wfg.lal_params is None
+    parameters = wfg._convert_parameters({**PARAMETERS, "f_ref": 20.0})
+    assert parameters["ModeArray"] == [(2, 2)]
+
 
 def test_gwsignal_waveform_with_kwargs(domain):
     """A waveform kwarg of SEOBNRv5PHM changes the waveform on both routes."""

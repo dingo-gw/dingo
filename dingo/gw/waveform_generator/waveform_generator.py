@@ -1339,6 +1339,11 @@ class NewInterfaceWaveformGenerator(WaveformGenerator):
         pass
 
     @property
+    def lal_params(self):
+        # Not used: the waveform kwargs go to gwsignal, see extra_wf_kwargs.
+        return None
+
+    @property
     def extra_wf_kwargs(self) -> Dict:
         """Waveform kwargs for the gwsignal generator. lmax_nyquist defaults to 2."""
         return {"lmax_nyquist": 2, **self.waveform_kwargs}
